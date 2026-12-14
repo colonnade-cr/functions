@@ -1,0 +1,17 @@
+name: querious-functions
+version: 0.1.0
+
+authors:
+  - Stephen Belanger
+
+description: |
+  Vectorized SQL scalar function pack (JSON, strings, date/time, math, SHA256, XXH64)
+  and streaming approximate sketches (HyperLogLog, TDigest) for Querious.
+
+crystal: '>= 1.22.0'
+license: MIT
+
+dependencies:
+  querious-engine:
+    github: querious-cr/engine
+    branch: main
