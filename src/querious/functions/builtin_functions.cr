@@ -1,6 +1,7 @@
 require "json"
 require "digest/sha256"
 require "querious-engine"
+require "./observability"
 
 module Querious
   # Standard SQL, JSON, String, Date/Time, Math, Hash, and Streaming Approximate
@@ -650,6 +651,7 @@ module Querious
       register_string_functions(session)
       register_datetime_functions(session)
       register_math_and_hash_functions(session)
+      register_observability_functions(session)
     end
 
     # ------------------------------------------------------------------
