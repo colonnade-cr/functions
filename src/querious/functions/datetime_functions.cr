@@ -230,14 +230,14 @@ module Querious
         qty = md[1].to_i64
         unit = md[2].downcase
         mult = case unit
-               when "ns", "nsec", "nsecs", "nanosecond", "nanoseconds"     then 1_i64
-               when "us", "usec", "usecs", "microsecond", "microseconds"   then NS_PER_MICRO
-               when "ms", "msec", "msecs", "millisecond", "milliseconds"   then NS_PER_MILLI
-               when "s", "sec", "secs", "second", "seconds"                then NS_PER_SEC
-               when "m", "min", "mins", "minute", "minutes"                then NS_PER_MIN
-               when "h", "hr", "hrs", "hour", "hours"                      then NS_PER_HOUR
-               when "d", "day", "days"                                     then NS_PER_DAY
-               when "w", "wk", "wks", "week", "weeks"                      then 7_i64 * NS_PER_DAY
+               when "ns", "nsec", "nsecs", "nanosecond", "nanoseconds"   then 1_i64
+               when "us", "usec", "usecs", "microsecond", "microseconds" then NS_PER_MICRO
+               when "ms", "msec", "msecs", "millisecond", "milliseconds" then NS_PER_MILLI
+               when "s", "sec", "secs", "second", "seconds"              then NS_PER_SEC
+               when "m", "min", "mins", "minute", "minutes"              then NS_PER_MIN
+               when "h", "hr", "hrs", "hour", "hours"                    then NS_PER_HOUR
+               when "d", "day", "days"                                   then NS_PER_DAY
+               when "w", "wk", "wks", "week", "weeks"                    then 7_i64 * NS_PER_DAY
                else
                  raise ArgumentError.new("Unsupported date_bin stride unit: #{unit.inspect}")
                end

@@ -1367,11 +1367,11 @@ module Querious
         raw_s = args[0]
         sa_owned = false
         sa : Columnar::StructArray = if raw_s.is_a?(Columnar::ConstantArray)
-                                       sa_owned = true
-                                       Querious.materialize_if_constant(raw_s, pool).as(Columnar::StructArray)
-                                     else
-                                       raw_s.as(Columnar::StructArray)
-                                     end
+          sa_owned = true
+          Querious.materialize_if_constant(raw_s, pool).as(Columnar::StructArray)
+        else
+          raw_s.as(Columnar::StructArray)
+        end
         begin
           len = sa.length
           if len == 0
@@ -1382,18 +1382,18 @@ module Querious
             # Determine target child column from field name or 1-based index
             f_arr, f_idx = unwrap_row(args[1], 0)
             target_child : Columnar::ColumnArray = if f_arr.is_a?(Columnar::Utf8ViewArray)
-                                                     fname = read_string(args[1], 0)
-                                                     raise ArgumentError.new("struct_extract field name cannot be NULL") if fname.nil?
-                                                     sa.child(fname)
-                                                   else
-                                                     fpos = read_int64(args[1], 0)
-                                                     raise ArgumentError.new("struct_extract field index cannot be NULL") if fpos.nil?
-                                                     idx0 = (fpos - 1).to_i32
-                                                     if idx0 < 0 || idx0 >= sa.field_count
-                                                       raise IndexOutOfBoundsError.new("struct_extract index #{fpos} out of bounds for #{sa.field_count} fields")
-                                                     end
-                                                     sa.child(idx0)
-                                                   end
+              fname = read_string(args[1], 0)
+              raise ArgumentError.new("struct_extract field name cannot be NULL") if fname.nil?
+              sa.child(fname)
+            else
+              fpos = read_int64(args[1], 0)
+              raise ArgumentError.new("struct_extract field index cannot be NULL") if fpos.nil?
+              idx0 = (fpos - 1).to_i32
+              if idx0 < 0 || idx0 >= sa.field_count
+                raise IndexOutOfBoundsError.new("struct_extract index #{fpos} out of bounds for #{sa.field_count} fields")
+              end
+              sa.child(idx0)
+            end
             if sa.validity.nil?
               target_child.retain
             else
@@ -1546,11 +1546,11 @@ module Querious
         raw = args[0]
         owned = false
         ma : Columnar::MapArray = if raw.is_a?(Columnar::ConstantArray)
-                                    owned = true
-                                    Querious.materialize_if_constant(raw, pool).as(Columnar::MapArray)
-                                  else
-                                    raw.as(Columnar::MapArray)
-                                  end
+          owned = true
+          Querious.materialize_if_constant(raw, pool).as(Columnar::MapArray)
+        else
+          raw.as(Columnar::MapArray)
+        end
         begin
           Columnar::ListArray.new(
             ma.offsets.retain,
@@ -1576,11 +1576,11 @@ module Querious
         raw = args[0]
         owned = false
         ma : Columnar::MapArray = if raw.is_a?(Columnar::ConstantArray)
-                                    owned = true
-                                    Querious.materialize_if_constant(raw, pool).as(Columnar::MapArray)
-                                  else
-                                    raw.as(Columnar::MapArray)
-                                  end
+          owned = true
+          Querious.materialize_if_constant(raw, pool).as(Columnar::MapArray)
+        else
+          raw.as(Columnar::MapArray)
+        end
         begin
           Columnar::ListArray.new(
             ma.offsets.retain,
