@@ -304,4 +304,111 @@ describe "Streaming Approximate Sketches" do
       td1.quantile(0.99).should be_close(9_900.0, 50.0)
     end
   end
+
+  it "handles streaming JSON edge cases (escapes, booleans, json_length, pretty-printed, string numbers, malformed) with zero leaks" do
+    with_checked_pool do |pool|
+      session = Session.new(runtime_env: RuntimeEnv.new(memory_pool: pool))
+      session.register_builtin_functions
+
+      schema = Schema.new([
+        Field.new("payload", DataType.utf8_view, nullable: true),
+      ])
+
+      docs = Utf8ViewArray.from_nullable([
+        %({ "msg" : "hi \\"there\\"\\n\\u0041", "ok" : true, "count" : "42", "min_i64" : -9223372036854775808, "sci" : 1.5e2, "arr" : [ 1, 2, 3 ], "nil_val" : null, "foo.bar" : "dotted" }),
+        %({"msg":"plain","ok":false,"count":"-7","min_i64":12.9,"sci":"3.25","arr":[],"nil_val":"true"}),
+        %({"bad": ),
+        nil,
+      ], pool: pool)
+      batch = RecordBatch.new(schema, [docs.as(ColumnArray)])
+      begin
+        session.register_batches("jedge", schema, [batch])
+
+        sql = <<-SQL
+          SELECT
+            json_get_str(payload, '$.msg') AS msg,
+            json_get_bool(payload, '$.ok') AS ok,
+            json_get_int(payload, '$.count') AS cnt,
+            json_get_int(payload, '$.min_i64') AS mini,
+            json_get_float(payload, '$.sci') AS sci_f,
+            json_get_str(payload, '$.sci') AS sci_s,
+            json_get(payload, '$.arr') AS arr_compact,
+            json_length(payload, '$.arr') AS arr_len,
+            json_length(payload) AS root_len,
+            json_get(payload, '$.nil_val') AS nil_json,
+            json_get_str(payload, '$.nil_val') AS nil_str,
+            json_get_bool(payload, '$.nil_val') AS nil_bool,
+            json_get_str(payload, '$["foo.bar"]') AS dotted
+          FROM jedge
+        SQL
+        results = session.collect(session.sql(sql))
+        begin
+          r = results[0]
+          r["msg"].as(Utf8ViewArray).to_a.should eq(["hi \"there\"\nA", "plain", nil, nil])
+          r["ok"].as(BooleanArray).to_a.should eq([true, false, nil, nil])
+          r["cnt"].as(Int64Array).to_a.should eq([42_i64, -7_i64, nil, nil])
+          r["mini"].as(Int64Array).to_a.should eq([Int64::MIN, 12_i64, nil, nil])
+          r["sci_f"].as(Float64Array).to_a.should eq([150.0, 3.25, nil, nil])
+          r["sci_s"].as(Utf8ViewArray).to_a.should eq(["150.0", "3.25", nil, nil])
+          r["arr_compact"].as(Utf8ViewArray).to_a.should eq(["[1,2,3]", "[]", nil, nil])
+          r["arr_len"].as(Int64Array).to_a.should eq([3_i64, 0_i64, nil, nil])
+          r["root_len"].as(Int64Array).to_a.should eq([8_i64, 7_i64, nil, nil])
+          r["nil_json"].as(Utf8ViewArray).to_a.should eq(["null", "\"true\"", nil, nil])
+          r["nil_str"].as(Utf8ViewArray).to_a.should eq([nil, "true", nil, nil])
+          r["nil_bool"].as(BooleanArray).to_a.should eq([nil, true, nil, nil])
+          r["dotted"].as(Utf8ViewArray).to_a.should eq(["dotted", nil, nil, nil])
+        ensure
+          results.each(&.release)
+        end
+      ensure
+        batch.release
+      end
+    end
+  end
+
+  it "automatically registers all querious-variant UDFs via register_builtin_functions" do
+    with_checked_pool do |pool|
+      session = Session.new(runtime_env: RuntimeEnv.new(memory_pool: pool))
+      session.register_builtin_functions
+
+      schema = Schema.new([
+        Field.new("doc", DataType.utf8_view, nullable: true),
+      ])
+      docs = Utf8ViewArray.from_nullable([
+        %({"user":{"name":"Ada","age":36,"active":true,"score":99.5,"note":null}}),
+        nil,
+      ], pool: pool)
+      batch = RecordBatch.new(schema, [docs.as(ColumnArray)])
+      begin
+        session.register_batches("vdocs", schema, [batch])
+
+        sql = <<-SQL
+          SELECT
+            variant_get_str(to_variant(doc), 'user.name') AS vname,
+            variant_get_int(to_variant(doc), 'user.age') AS vage,
+            variant_get_float(to_variant(doc), 'user.score') AS vscore,
+            variant_get_bool(to_variant(doc), 'user.active') AS vactive,
+            variant_type(to_variant(doc), 'user.age') AS vtype,
+            variant_to_json(variant_get(to_variant(doc), 'user.name')) AS vjson,
+            is_variant_null(to_variant(doc), 'user.note') AS vnull
+          FROM vdocs
+        SQL
+        results = session.collect(session.sql(sql))
+        begin
+          r = results[0]
+          r["vname"].as(Utf8ViewArray).to_a.should eq(["Ada", nil])
+          r["vage"].as(Int64Array).to_a.should eq([36_i64, nil])
+          r["vscore"].as(Float64Array).to_a.should eq([99.5, nil])
+          r["vactive"].as(BooleanArray).to_a.should eq([true, nil])
+          r["vtype"].as(Utf8ViewArray).to_a.should eq(["int", nil])
+          r["vjson"].as(Utf8ViewArray).to_a.should eq(["\"Ada\"", nil])
+          r["vnull"].as(BooleanArray).to_a.should eq([true, true])
+        ensure
+          results.each(&.release)
+        end
+      ensure
+        batch.release
+      end
+    end
+  end
 end

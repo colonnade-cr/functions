@@ -1,5 +1,6 @@
 require "json"
 require "querious-engine"
+require "querious-variant"
 require "./helpers"
 require "./math_functions"
 require "./string_functions"
@@ -294,13 +295,15 @@ module Querious
     end
 
     # ------------------------------------------------------------------
-    # JSON Path Parsing & Navigation
+    # JSON Path Parsing & Zero-DOM Streaming Byte Navigation
     # ------------------------------------------------------------------
     private struct JsonPathStep
       getter key : String?
+      getter key_bytes : Bytes?
       getter index : Int32?
 
       def initialize(@key : String? = nil, @index : Int32? = nil)
+        @key_bytes = @key.try(&.to_slice)
       end
     end
 
@@ -345,30 +348,510 @@ module Querious
       steps
     end
 
-    private def self.traverse_json(root : JSON::Any, steps : Array(JsonPathStep)) : JSON::Any?
-      cur = root
-      steps.each do |step|
-        if k = step.key
-          raw = cur.raw
-          return nil unless raw.is_a?(Hash)
-          nxt = raw[k]?
-          return nil unless nxt
-          cur = nxt
-        elsif idx = step.index
-          raw = cur.raw
-          return nil unless raw.is_a?(Array)
-          return nil if idx < 0 || idx >= raw.size
-          cur = raw[idx]
-        end
-      end
-      cur
+    @[AlwaysInline]
+    private def self.json_is_ws?(b : UInt8) : Bool
+      b == 0x20_u8 || b == 0x09_u8 || b == 0x0A_u8 || b == 0x0D_u8
     end
 
-    private def self.json_extract_any(json_str : String, steps : Array(JsonPathStep)) : JSON::Any?
-      parsed = JSON.parse(json_str)
-      traverse_json(parsed, steps)
+    @[AlwaysInline]
+    private def self.json_skip_ws(ptr : Pointer(UInt8), len : Int32, pos : Int32) : Int32
+      while pos < len && json_is_ws?(ptr[pos])
+        pos += 1
+      end
+      pos
+    end
+
+    # Scans a JSON string starting at opening `"` at `pos`.
+    # Returns `{next_pos_after_closing_quote, has_escape}` or `{-1, false}` if invalid.
+    private def self.json_scan_string_end(ptr : Pointer(UInt8), len : Int32, pos : Int32) : {Int32, Bool}
+      i = pos + 1
+      has_escape = false
+      while i < len
+        b = ptr[i]
+        if b == 0x22_u8 # '"'
+          return {i + 1, has_escape}
+        elsif b == 0x5C_u8 # '\\'
+          has_escape = true
+          i += 2
+          return {-1, false} if i > len
+          next
+        elsif b < 0x20_u8
+          return {-1, false}
+        end
+        i += 1
+      end
+      {-1, false}
+    end
+
+    # Scans a valid JSON number starting at `pos`. Returns end position or `-1`.
+    private def self.json_skip_number(ptr : Pointer(UInt8), len : Int32, pos : Int32) : Int32
+      i = pos
+      if i < len && ptr[i] == 0x2D_u8 # '-'
+        i += 1
+      end
+      return -1 if i >= len
+
+      b = ptr[i]
+      if b == 0x30_u8 # '0'
+        i += 1
+      elsif b >= 0x31_u8 && b <= 0x39_u8 # '1'..'9'
+        i += 1
+        while i < len
+          d = ptr[i]
+          break unless d >= 0x30_u8 && d <= 0x39_u8
+          i += 1
+        end
+      else
+        return -1
+      end
+
+      if i < len && ptr[i] == 0x2E_u8 # '.'
+        i += 1
+        return -1 if i >= len
+        d = ptr[i]
+        return -1 unless d >= 0x30_u8 && d <= 0x39_u8
+        i += 1
+        while i < len
+          d = ptr[i]
+          break unless d >= 0x30_u8 && d <= 0x39_u8
+          i += 1
+        end
+      end
+
+      if i < len && (ptr[i] == 0x65_u8 || ptr[i] == 0x45_u8) # 'e' | 'E'
+        i += 1
+        if i < len && (ptr[i] == 0x2B_u8 || ptr[i] == 0x2D_u8) # '+' | '-'
+          i += 1
+        end
+        return -1 if i >= len
+        d = ptr[i]
+        return -1 unless d >= 0x30_u8 && d <= 0x39_u8
+        i += 1
+        while i < len
+          d = ptr[i]
+          break unless d >= 0x30_u8 && d <= 0x39_u8
+          i += 1
+        end
+      end
+
+      i
+    end
+
+    # Iteratively skips any JSON value starting at `pos` (whitespace already skipped).
+    # Returns end position right after the value, or `-1` on malformed/truncated JSON.
+    private def self.json_skip_value(ptr : Pointer(UInt8), len : Int32, pos : Int32) : Int32
+      return -1 if pos >= len
+      b = ptr[pos]
+      case b
+      when 0x22_u8 # '"'
+        end_pos, _ = json_scan_string_end(ptr, len, pos)
+        end_pos
+      when 0x7B_u8, 0x5B_u8 # '{' or '['
+        depth = 0
+        i = pos
+        while i < len
+          c = ptr[i]
+          if c == 0x22_u8 # '"'
+            next_i, _ = json_scan_string_end(ptr, len, i)
+            return -1 if next_i < 0
+            i = next_i
+            next
+          elsif c == 0x7B_u8 || c == 0x5B_u8 # '{' or '['
+            depth += 1
+          elsif c == 0x7D_u8 || c == 0x5D_u8 # '}' or ']'
+            depth -= 1
+            return i + 1 if depth == 0
+            return -1 if depth < 0
+          end
+          i += 1
+        end
+        -1
+      when 0x74_u8 # 't' -> true
+        if pos + 4 <= len && ptr[pos + 1] == 0x72_u8 && ptr[pos + 2] == 0x75_u8 && ptr[pos + 3] == 0x65_u8
+          pos + 4
+        else
+          -1
+        end
+      when 0x66_u8 # 'f' -> false
+        if pos + 5 <= len && ptr[pos + 1] == 0x61_u8 && ptr[pos + 2] == 0x6C_u8 && ptr[pos + 3] == 0x73_u8 && ptr[pos + 4] == 0x65_u8
+          pos + 5
+        else
+          -1
+        end
+      when 0x6E_u8 # 'n' -> null
+        if pos + 4 <= len && ptr[pos + 1] == 0x75_u8 && ptr[pos + 2] == 0x6C_u8 && ptr[pos + 3] == 0x6C_u8
+          pos + 4
+        else
+          -1
+        end
+      when 0x2D_u8, 0x30_u8..0x39_u8 # '-' or '0'..'9'
+        json_skip_number(ptr, len, pos)
+      else
+        -1
+      end
+    end
+
+    # Zero-DOM streaming UTF-8 JSON byte navigator.
+    # Walks objects and arrays directly over raw UTF-8 bytes skipping unmatched
+    # sibling keys/values in O(bytes) with zero `JSON::Any`, `Hash`, `Array`,
+    # or intermediate `String` allocations.
+    private def self.fast_json_extract_slice(bytes : Bytes, steps : Array(JsonPathStep)) : Bytes?
+      len = bytes.size
+      return nil if len == 0
+      ptr = bytes.to_unsafe
+      pos = json_skip_ws(ptr, len, 0)
+      return nil if pos >= len
+
+      steps.each do |step|
+        pos = json_skip_ws(ptr, len, pos)
+        return nil if pos >= len
+
+        if key_bytes = step.key_bytes
+          return nil unless ptr[pos] == 0x7B_u8 # '{'
+          pos = json_skip_ws(ptr, len, pos + 1)
+          return nil if pos >= len || ptr[pos] == 0x7D_u8 # '}'
+
+          klen = key_bytes.size
+          kptr = key_bytes.to_unsafe
+          found = false
+
+          loop do
+            return nil unless ptr[pos] == 0x22_u8 # '"'
+            key_start = pos + 1
+            after_quote, has_esc = json_scan_string_end(ptr, len, pos)
+            return nil if after_quote < 0
+
+            matched = if !has_esc
+                        raw_klen = (after_quote - 1) - key_start
+                        raw_klen == klen && (klen == 0 || LibC.memcmp((ptr + key_start).as(Void*), kptr.as(Void*), klen) == 0)
+                      else
+                        if unescaped = json_unescape_string_slice(Bytes.new(ptr + pos, after_quote - pos))
+                          unescaped == step.key
+                        else
+                          return nil
+                        end
+                      end
+
+            pos = json_skip_ws(ptr, len, after_quote)
+            return nil if pos >= len || ptr[pos] != 0x3A_u8 # ':'
+            pos = json_skip_ws(ptr, len, pos + 1)
+            return nil if pos >= len
+
+            if matched
+              found = true
+              break
+            end
+
+            pos = json_skip_value(ptr, len, pos)
+            return nil if pos < 0
+            pos = json_skip_ws(ptr, len, pos)
+            return nil if pos >= len
+            if ptr[pos] == 0x2C_u8 # ','
+              pos = json_skip_ws(ptr, len, pos + 1)
+              return nil if pos >= len
+            elsif ptr[pos] == 0x7D_u8 # '}'
+              return nil
+            else
+              return nil
+            end
+          end
+
+          return nil unless found
+        elsif target_idx = step.index
+          return nil if target_idx < 0
+          return nil unless ptr[pos] == 0x5B_u8 # '['
+          pos = json_skip_ws(ptr, len, pos + 1)
+          return nil if pos >= len || ptr[pos] == 0x5D_u8 # ']'
+
+          cur_idx = 0
+          loop do
+            break if cur_idx == target_idx
+            pos = json_skip_value(ptr, len, pos)
+            return nil if pos < 0
+            pos = json_skip_ws(ptr, len, pos)
+            return nil if pos >= len
+            if ptr[pos] == 0x2C_u8 # ','
+              pos = json_skip_ws(ptr, len, pos + 1)
+              return nil if pos >= len
+              cur_idx += 1
+            else
+              return nil
+            end
+          end
+        end
+      end
+
+      val_start = json_skip_ws(ptr, len, pos)
+      val_end = json_skip_value(ptr, len, val_start)
+      return nil if val_end < 0
+
+      if steps.empty?
+        trailing = json_skip_ws(ptr, len, val_end)
+        return nil unless trailing == len
+      end
+
+      Bytes.new(ptr + val_start, val_end - val_start)
+    end
+
+    @[AlwaysInline]
+    private def self.json_bytes_has_escape?(bytes : Bytes) : Bool
+      return false if bytes.empty?
+      !LibC.memchr(bytes.to_unsafe.as(Void*), 0x5C, bytes.size).null?
+    end
+
+    @[AlwaysInline]
+    private def self.json_bytes_has_exponent?(bytes : Bytes) : Bool
+      return false if bytes.empty?
+      ptr = bytes.to_unsafe
+      !LibC.memchr(ptr.as(Void*), 0x65, bytes.size).null? || !LibC.memchr(ptr.as(Void*), 0x45, bytes.size).null?
+    end
+
+    private def self.json_compound_has_unquoted_ws?(bytes : Bytes) : Bool
+      ptr = bytes.to_unsafe
+      len = bytes.size
+      i = 0
+      while i < len
+        b = ptr[i]
+        if b == 0x22_u8 # '"'
+          next_i, _ = json_scan_string_end(ptr, len, i)
+          return true if next_i < 0
+          i = next_i
+          next
+        elsif json_is_ws?(b)
+          return true
+        end
+        i += 1
+      end
+      false
+    end
+
+    private def self.json_unescape_string_slice(quoted_slice : Bytes) : String?
+      JSON.parse(String.new(quoted_slice)).as_s?
     rescue JSON::ParseException
       nil
+    end
+
+    private def self.json_normalize_slice(slice : Bytes) : String?
+      JSON.parse(String.new(slice)).to_json
+    rescue JSON::ParseException
+      nil
+    end
+
+    # Zero-allocation strict ASCII base-10 Int64 parser (handles Int64::MIN..Int64::MAX).
+    private def self.parse_i64_ascii_bytes(bytes : Bytes) : Int64?
+      len = bytes.size
+      return nil if len == 0
+      ptr = bytes.to_unsafe
+      i = 0
+      neg = false
+      b0 = ptr[0]
+      if b0 == 0x2D_u8 # '-'
+        neg = true
+        i = 1
+      elsif b0 == 0x2B_u8 # '+'
+        i = 1
+      end
+      return nil if i >= len
+
+      max_abs = neg ? 9223372036854775808_u64 : 9223372036854775807_u64
+      acc = 0_u64
+      while i < len
+        b = ptr[i]
+        return nil unless b >= 0x30_u8 && b <= 0x39_u8
+        d = (b - 0x30_u8).to_u64
+        return nil if acc > (max_abs - d) // 10_u64
+        acc = acc * 10_u64 + d
+        i += 1
+      end
+
+      if neg
+        acc == 9223372036854775808_u64 ? Int64::MIN : -(acc.to_i64)
+      else
+        acc.to_i64
+      end
+    end
+
+    # Zero-allocation ASCII Float64 parser via stack buffer + LibC.strtod.
+    private def self.parse_f64_ascii_bytes(bytes : Bytes) : Float64?
+      len = bytes.size
+      return nil if len == 0
+      ptr = bytes.to_unsafe
+
+      # Validate strictly decimal/exponent float characters (reject whitespace, hex floats, nan/inf).
+      has_digit = false
+      i = 0
+      while i < len
+        b = ptr[i]
+        if b >= 0x30_u8 && b <= 0x39_u8
+          has_digit = true
+        elsif b == 0x2E_u8 || b == 0x2D_u8 || b == 0x2B_u8 || b == 0x65_u8 || b == 0x45_u8
+          # '.', '-', '+', 'e', 'E'
+        else
+          return nil
+        end
+        i += 1
+      end
+      return nil unless has_digit
+
+      if len < 64
+        buf = uninitialized StaticArray(UInt8, 64)
+        Intrinsics.memcpy(buf.to_unsafe.as(Void*), ptr.as(Void*), len.to_u64, false)
+        buf[len] = 0_u8
+        end_ptr = Pointer(UInt8).null
+        val = LibC.strtod(buf.to_unsafe, pointerof(end_ptr))
+        return nil unless (end_ptr - buf.to_unsafe) == len
+        return nil if val.nan?
+        val
+      else
+        String.new(bytes).to_f64?
+      end
+    end
+
+    # Fast streaming element/key count over a JSON array or object slice.
+    private def self.fast_json_length(bytes : Bytes) : Int64?
+      len = bytes.size
+      return nil if len == 0
+      ptr = bytes.to_unsafe
+      pos = json_skip_ws(ptr, len, 0)
+      return nil if pos >= len
+
+      first = ptr[pos]
+      if first == 0x5B_u8 # '['
+        pos = json_skip_ws(ptr, len, pos + 1)
+        return nil if pos >= len
+        return 0_i64 if ptr[pos] == 0x5D_u8 && json_skip_ws(ptr, len, pos + 1) == len # ']'
+        return nil if ptr[pos] == 0x5D_u8
+        count = 0_i64
+        loop do
+          pos = json_skip_value(ptr, len, pos)
+          return nil if pos < 0
+          count += 1_i64
+          pos = json_skip_ws(ptr, len, pos)
+          return nil if pos >= len
+          if ptr[pos] == 0x2C_u8 # ','
+            pos = json_skip_ws(ptr, len, pos + 1)
+            return nil if pos >= len
+          elsif ptr[pos] == 0x5D_u8 # ']'
+            return json_skip_ws(ptr, len, pos + 1) == len ? count : nil
+          else
+            return nil
+          end
+        end
+      elsif first == 0x7B_u8 # '{'
+        pos = json_skip_ws(ptr, len, pos + 1)
+        return nil if pos >= len
+        return 0_i64 if ptr[pos] == 0x7D_u8 && json_skip_ws(ptr, len, pos + 1) == len # '}'
+        return nil if ptr[pos] == 0x7D_u8
+        count = 0_i64
+        loop do
+          return nil unless ptr[pos] == 0x22_u8 # '"'
+          after_quote, _ = json_scan_string_end(ptr, len, pos)
+          return nil if after_quote < 0
+          pos = json_skip_ws(ptr, len, after_quote)
+          return nil if pos >= len || ptr[pos] != 0x3A_u8 # ':'
+          pos = json_skip_ws(ptr, len, pos + 1)
+          return nil if pos >= len
+          pos = json_skip_value(ptr, len, pos)
+          return nil if pos < 0
+          count += 1_i64
+          pos = json_skip_ws(ptr, len, pos)
+          return nil if pos >= len
+          if ptr[pos] == 0x2C_u8 # ','
+            pos = json_skip_ws(ptr, len, pos + 1)
+            return nil if pos >= len
+          elsif ptr[pos] == 0x7D_u8 # '}'
+            return json_skip_ws(ptr, len, pos + 1) == len ? count : nil
+          else
+            return nil
+          end
+        end
+      else
+        nil
+      end
+    end
+
+    # Fast streaming top-level key extractor over a JSON object slice.
+    # Writes compact JSON array `["k1","k2"]` into `io` without parsing nested values.
+    # Returns `false` if not an object or if malformed/escaped (caller can fallback/null).
+    private def self.fast_json_keys_into(bytes : Bytes, io : IO::Memory) : Bool
+      len = bytes.size
+      return false if len == 0
+      ptr = bytes.to_unsafe
+      pos = json_skip_ws(ptr, len, 0)
+      return false if pos >= len || ptr[pos] != 0x7B_u8 # '{'
+
+      pos = json_skip_ws(ptr, len, pos + 1)
+      return false if pos >= len
+      io.clear
+      io.write_byte(0x5B_u8) # '['
+      if ptr[pos] == 0x7D_u8 # '}'
+        return false unless json_skip_ws(ptr, len, pos + 1) == len
+        io.write_byte(0x5D_u8) # ']'
+        return true
+      end
+
+      first_key = true
+      loop do
+        return false unless ptr[pos] == 0x22_u8 # '"'
+        after_quote, has_esc = json_scan_string_end(ptr, len, pos)
+        return false if after_quote < 0
+
+        io.write_byte(0x2C_u8) unless first_key # ','
+        first_key = false
+        if !has_esc
+          io.write(Bytes.new(ptr + pos, after_quote - pos))
+        else
+          unesc = json_unescape_string_slice(Bytes.new(ptr + pos, after_quote - pos))
+          return false unless unesc
+          unesc.to_json(io)
+        end
+
+        pos = json_skip_ws(ptr, len, after_quote)
+        return false if pos >= len || ptr[pos] != 0x3A_u8 # ':'
+        pos = json_skip_ws(ptr, len, pos + 1)
+        return false if pos >= len
+        pos = json_skip_value(ptr, len, pos)
+        return false if pos < 0
+        pos = json_skip_ws(ptr, len, pos)
+        return false if pos >= len
+        if ptr[pos] == 0x2C_u8 # ','
+          pos = json_skip_ws(ptr, len, pos + 1)
+          return false if pos >= len
+        elsif ptr[pos] == 0x7D_u8 # '}'
+          return false unless json_skip_ws(ptr, len, pos + 1) == len
+          io.write_byte(0x5D_u8) # ']'
+          return true
+        else
+          return false
+        end
+      end
+    end
+
+    # Zero-copy helper to read UTF-8 JSON bytes for row `i` without allocating `String`.
+    @[AlwaysInline]
+    private def self.read_json_bytes(arr : Columnar::ColumnArray, row : Int32) : Bytes?
+      arr, row = unwrap_row(arr, row)
+      return nil if arr.is_a?(Columnar::NullColumnArray) || arr.null?(row)
+      case arr
+      when Columnar::Utf8ViewArray
+        arr.raw_bytes(row)
+      when Columnar::DictionaryArray
+        arr.value_string_at?(row).try(&.to_slice)
+      else
+        raise TypeError.new("Expected Utf8ViewArray, got #{arr.data_type}")
+      end
+    end
+
+    # Resolves constant vs per-row JSON path arguments once before the row loop.
+    private def self.resolve_constant_json_path(path_arg : Columnar::ColumnArray) : {Bool, Array(JsonPathStep)?}
+      if path_arg.is_a?(Columnar::ConstantArray)
+        p = read_string(path_arg, 0)
+        {true, p ? parse_json_path(p) : nil}
+      elsif path_arg.is_a?(Columnar::NullColumnArray)
+        {true, nil}
+      else
+        {false, nil}
+      end
     end
 
     # ------------------------------------------------------------------
@@ -382,34 +865,83 @@ module Querious
       register_nested_functions(session)
       register_crypto_functions(session)
       register_observability_functions(session)
+      Querious::Variant::VariantFunctions.register_all(session)
     end
 
     # ------------------------------------------------------------------
-    # JSON Functions
+    # JSON Functions (Zero-DOM Streaming UTF-8 Byte Navigator)
     # ------------------------------------------------------------------
     private def self.register_json_functions(session : Session) : Nil
       session.register_udf("json_get", Columnar::DataType.utf8_view) do |args, pool|
         raise ArgumentError.new("json_get expects 2 arguments (json_str, path)") unless args.size == 2
-        len = args[0].length
+        doc_arg = args[0]
+        path_arg = args[1]
+        len = doc_arg.length
         builder = Columnar::Utf8ViewArrayBuilder.new(len, pool: pool)
+        const_path, const_steps = resolve_constant_json_path(path_arg)
         last_path : String? = nil
-        cached_steps = [] of JsonPathStep
+        cached_steps = const_steps || [] of JsonPathStep
+        fast_doc = doc_arg.is_a?(Columnar::Utf8ViewArray) ? doc_arg : nil
         begin
-          len.times do |i|
-            doc = read_string(args[0], i)
-            path = read_string(args[1], i)
-            if doc.nil? || path.nil?
-              builder.append_null
-              next
-            end
-            if path != last_path
-              last_path = path
-              cached_steps = parse_json_path(path)
-            end
-            if val = json_extract_any(doc, cached_steps)
-              builder.append(val.to_json)
-            else
-              builder.append_null
+          if const_path && const_steps.nil?
+            len.times { builder.append_null }
+          else
+            len.times do |i|
+              doc_bytes = if fd = fast_doc
+                            fd.null?(i) ? nil : fd.raw_bytes(i)
+                          else
+                            read_json_bytes(doc_arg, i)
+                          end
+              if doc_bytes.nil?
+                builder.append_null
+                next
+              end
+              unless const_path
+                path = read_string(path_arg, i)
+                if path.nil?
+                  builder.append_null
+                  next
+                end
+                if path != last_path
+                  last_path = path
+                  cached_steps = parse_json_path(path)
+                end
+              end
+
+              if slice = fast_json_extract_slice(doc_bytes, cached_steps)
+                b0 = slice[0]
+                if b0 == 0x22_u8 # '"'
+                  if json_bytes_has_escape?(slice[1, slice.size - 2])
+                    if norm = json_normalize_slice(slice)
+                      builder.append(norm)
+                    else
+                      builder.append_null
+                    end
+                  else
+                    builder.append_bytes(slice)
+                  end
+                elsif b0 == 0x7B_u8 || b0 == 0x5B_u8 # '{' or '['
+                  if json_compound_has_unquoted_ws?(slice)
+                    if norm = json_normalize_slice(slice)
+                      builder.append(norm)
+                    else
+                      builder.append_null
+                    end
+                  else
+                    builder.append_bytes(slice)
+                  end
+                elsif (b0 == 0x2D_u8 || (b0 >= 0x30_u8 && b0 <= 0x39_u8)) && json_bytes_has_exponent?(slice)
+                  if norm = json_normalize_slice(slice)
+                    builder.append(norm)
+                  else
+                    builder.append_null
+                  end
+                else
+                  builder.append_bytes(slice)
+                end
+              else
+                builder.append_null
+              end
             end
           end
           builder.finish
@@ -421,34 +953,71 @@ module Querious
 
       session.register_udf("json_get_str", Columnar::DataType.utf8_view) do |args, pool|
         raise ArgumentError.new("json_get_str expects 2 arguments (json_str, path)") unless args.size == 2
-        len = args[0].length
+        doc_arg = args[0]
+        path_arg = args[1]
+        len = doc_arg.length
         builder = Columnar::Utf8ViewArrayBuilder.new(len, pool: pool)
+        const_path, const_steps = resolve_constant_json_path(path_arg)
         last_path : String? = nil
-        cached_steps = [] of JsonPathStep
+        cached_steps = const_steps || [] of JsonPathStep
+        fast_doc = doc_arg.is_a?(Columnar::Utf8ViewArray) ? doc_arg : nil
         begin
-          len.times do |i|
-            doc = read_string(args[0], i)
-            path = read_string(args[1], i)
-            if doc.nil? || path.nil?
-              builder.append_null
-              next
-            end
-            if path != last_path
-              last_path = path
-              cached_steps = parse_json_path(path)
-            end
-            if val = json_extract_any(doc, cached_steps)
-              raw = val.raw
-              case raw
-              when String
-                builder.append(raw)
-              when Int64, Float64, Bool
-                builder.append(raw.to_s)
+          if const_path && const_steps.nil?
+            len.times { builder.append_null }
+          else
+            len.times do |i|
+              doc_bytes = if fd = fast_doc
+                            fd.null?(i) ? nil : fd.raw_bytes(i)
+                          else
+                            read_json_bytes(doc_arg, i)
+                          end
+              if doc_bytes.nil?
+                builder.append_null
+                next
+              end
+              unless const_path
+                path = read_string(path_arg, i)
+                if path.nil?
+                  builder.append_null
+                  next
+                end
+                if path != last_path
+                  last_path = path
+                  cached_steps = parse_json_path(path)
+                end
+              end
+
+              if slice = fast_json_extract_slice(doc_bytes, cached_steps)
+                b0 = slice[0]
+                if b0 == 0x22_u8 # '"'
+                  inner = slice[1, slice.size - 2]
+                  if json_bytes_has_escape?(inner)
+                    if unesc = json_unescape_string_slice(slice)
+                      builder.append(unesc)
+                    else
+                      builder.append_null
+                    end
+                  else
+                    builder.append_bytes(inner)
+                  end
+                elsif b0 == 0x74_u8 || b0 == 0x66_u8 # 't' or 'f'
+                  builder.append_bytes(slice)
+                elsif b0 == 0x2D_u8 || (b0 >= 0x30_u8 && b0 <= 0x39_u8)
+                  if json_bytes_has_exponent?(slice)
+                    if f = parse_f64_ascii_bytes(slice)
+                      builder.append(f.to_s)
+                    else
+                      builder.append_null
+                    end
+                  else
+                    builder.append_bytes(slice)
+                  end
+                else
+                  builder.append_null
+                end
               else
                 builder.append_null
               end
-            else
-              builder.append_null
             end
           end
           builder.finish
@@ -460,40 +1029,68 @@ module Querious
 
       session.register_udf("json_get_int", Columnar::DataType.int64) do |args, pool|
         raise ArgumentError.new("json_get_int expects 2 arguments (json_str, path)") unless args.size == 2
-        len = args[0].length
+        doc_arg = args[0]
+        path_arg = args[1]
+        len = doc_arg.length
         builder = Columnar::PrimitiveArrayBuilder(Int64).new(len, pool: pool)
+        const_path, const_steps = resolve_constant_json_path(path_arg)
         last_path : String? = nil
-        cached_steps = [] of JsonPathStep
+        cached_steps = const_steps || [] of JsonPathStep
+        fast_doc = doc_arg.is_a?(Columnar::Utf8ViewArray) ? doc_arg : nil
         begin
-          len.times do |i|
-            doc = read_string(args[0], i)
-            path = read_string(args[1], i)
-            if doc.nil? || path.nil?
-              builder.append_null
-              next
-            end
-            if path != last_path
-              last_path = path
-              cached_steps = parse_json_path(path)
-            end
-            if val = json_extract_any(doc, cached_steps)
-              raw = val.raw
-              case raw
-              when Int64
-                builder.append(raw)
-              when Float64
-                builder.append(raw.to_i64)
-              when String
-                if parsed = raw.to_i64?
-                  builder.append(parsed)
+          if const_path && const_steps.nil?
+            len.times { builder.append_null }
+          else
+            len.times do |i|
+              doc_bytes = if fd = fast_doc
+                            fd.null?(i) ? nil : fd.raw_bytes(i)
+                          else
+                            read_json_bytes(doc_arg, i)
+                          end
+              if doc_bytes.nil?
+                builder.append_null
+                next
+              end
+              unless const_path
+                path = read_string(path_arg, i)
+                if path.nil?
+                  builder.append_null
+                  next
+                end
+                if path != last_path
+                  last_path = path
+                  cached_steps = parse_json_path(path)
+                end
+              end
+
+              if slice = fast_json_extract_slice(doc_bytes, cached_steps)
+                b0 = slice[0]
+                if b0 == 0x2D_u8 || (b0 >= 0x30_u8 && b0 <= 0x39_u8)
+                  if v = parse_i64_ascii_bytes(slice)
+                    builder.append(v)
+                  elsif f = parse_f64_ascii_bytes(slice)
+                    builder.append(f.to_i64)
+                  else
+                    builder.append_null
+                  end
+                elsif b0 == 0x22_u8 # '"'
+                  inner = slice[1, slice.size - 2]
+                  parsed = if json_bytes_has_escape?(inner)
+                             json_unescape_string_slice(slice).try(&.to_i64?)
+                           else
+                             parse_i64_ascii_bytes(inner)
+                           end
+                  if parsed
+                    builder.append(parsed)
+                  else
+                    builder.append_null
+                  end
                 else
                   builder.append_null
                 end
               else
                 builder.append_null
               end
-            else
-              builder.append_null
             end
           end
           builder.finish
@@ -505,40 +1102,186 @@ module Querious
 
       session.register_udf("json_get_float", Columnar::DataType.float64) do |args, pool|
         raise ArgumentError.new("json_get_float expects 2 arguments (json_str, path)") unless args.size == 2
-        len = args[0].length
+        doc_arg = args[0]
+        path_arg = args[1]
+        len = doc_arg.length
         builder = Columnar::PrimitiveArrayBuilder(Float64).new(len, pool: pool)
+        const_path, const_steps = resolve_constant_json_path(path_arg)
         last_path : String? = nil
-        cached_steps = [] of JsonPathStep
+        cached_steps = const_steps || [] of JsonPathStep
+        fast_doc = doc_arg.is_a?(Columnar::Utf8ViewArray) ? doc_arg : nil
         begin
-          len.times do |i|
-            doc = read_string(args[0], i)
-            path = read_string(args[1], i)
-            if doc.nil? || path.nil?
-              builder.append_null
-              next
-            end
-            if path != last_path
-              last_path = path
-              cached_steps = parse_json_path(path)
-            end
-            if val = json_extract_any(doc, cached_steps)
-              raw = val.raw
-              case raw
-              when Float64
-                builder.append(raw)
-              when Int64
-                builder.append(raw.to_f64)
-              when String
-                if parsed = raw.to_f64?
-                  builder.append(parsed)
+          if const_path && const_steps.nil?
+            len.times { builder.append_null }
+          else
+            len.times do |i|
+              doc_bytes = if fd = fast_doc
+                            fd.null?(i) ? nil : fd.raw_bytes(i)
+                          else
+                            read_json_bytes(doc_arg, i)
+                          end
+              if doc_bytes.nil?
+                builder.append_null
+                next
+              end
+              unless const_path
+                path = read_string(path_arg, i)
+                if path.nil?
+                  builder.append_null
+                  next
+                end
+                if path != last_path
+                  last_path = path
+                  cached_steps = parse_json_path(path)
+                end
+              end
+
+              if slice = fast_json_extract_slice(doc_bytes, cached_steps)
+                b0 = slice[0]
+                if b0 == 0x2D_u8 || (b0 >= 0x30_u8 && b0 <= 0x39_u8)
+                  if f = parse_f64_ascii_bytes(slice)
+                    builder.append(f)
+                  else
+                    builder.append_null
+                  end
+                elsif b0 == 0x22_u8 # '"'
+                  inner = slice[1, slice.size - 2]
+                  parsed = if json_bytes_has_escape?(inner)
+                             json_unescape_string_slice(slice).try(&.to_f64?)
+                           else
+                             parse_f64_ascii_bytes(inner)
+                           end
+                  if parsed
+                    builder.append(parsed)
+                  else
+                    builder.append_null
+                  end
                 else
                   builder.append_null
                 end
               else
                 builder.append_null
               end
-            else
-              builder.append_null
+            end
+          end
+          builder.finish
+        rescue ex
+          builder.release
+          raise ex
+        end
+      end
+
+      session.register_udf("json_get_bool", Columnar::DataType.boolean) do |args, pool|
+        raise ArgumentError.new("json_get_bool expects 2 arguments (json_str, path)") unless args.size == 2
+        doc_arg = args[0]
+        path_arg = args[1]
+        len = doc_arg.length
+        builder = Columnar::BooleanArrayBuilder.new(len, pool: pool)
+        const_path, const_steps = resolve_constant_json_path(path_arg)
+        last_path : String? = nil
+        cached_steps = const_steps || [] of JsonPathStep
+        fast_doc = doc_arg.is_a?(Columnar::Utf8ViewArray) ? doc_arg : nil
+        begin
+          if const_path && const_steps.nil?
+            len.times { builder.append_null }
+          else
+            len.times do |i|
+              doc_bytes = if fd = fast_doc
+                            fd.null?(i) ? nil : fd.raw_bytes(i)
+                          else
+                            read_json_bytes(doc_arg, i)
+                          end
+              if doc_bytes.nil?
+                builder.append_null
+                next
+              end
+              unless const_path
+                path = read_string(path_arg, i)
+                if path.nil?
+                  builder.append_null
+                  next
+                end
+                if path != last_path
+                  last_path = path
+                  cached_steps = parse_json_path(path)
+                end
+              end
+
+              if slice = fast_json_extract_slice(doc_bytes, cached_steps)
+                b0 = slice[0]
+                if b0 == 0x74_u8 # 't'
+                  builder.append(true)
+                elsif b0 == 0x66_u8 # 'f'
+                  builder.append(false)
+                elsif b0 == 0x22_u8 # '"'
+                  inner = slice[1, slice.size - 2]
+                  if inner.size == 4 && inner == "true".to_slice
+                    builder.append(true)
+                  elsif inner.size == 5 && inner == "false".to_slice
+                    builder.append(false)
+                  else
+                    builder.append_null
+                  end
+                else
+                  builder.append_null
+                end
+              else
+                builder.append_null
+              end
+            end
+          end
+          builder.finish
+        rescue ex
+          builder.release
+          raise ex
+        end
+      end
+
+      session.register_udf("json_length", Columnar::DataType.int64) do |args, pool|
+        raise ArgumentError.new("json_length expects 1 or 2 arguments") unless args.size == 1 || args.size == 2
+        doc_arg = args[0]
+        len = doc_arg.length
+        builder = Columnar::PrimitiveArrayBuilder(Int64).new(len, pool: pool)
+        has_path = args.size == 2
+        const_path, const_steps = has_path ? resolve_constant_json_path(args[1]) : {true, [] of JsonPathStep}
+        last_path : String? = nil
+        cached_steps = const_steps || [] of JsonPathStep
+        fast_doc = doc_arg.is_a?(Columnar::Utf8ViewArray) ? doc_arg : nil
+        begin
+          if has_path && const_path && const_steps.nil?
+            len.times { builder.append_null }
+          else
+            len.times do |i|
+              doc_bytes = if fd = fast_doc
+                            fd.null?(i) ? nil : fd.raw_bytes(i)
+                          else
+                            read_json_bytes(doc_arg, i)
+                          end
+              if doc_bytes.nil?
+                builder.append_null
+                next
+              end
+              target = if has_path
+                         unless const_path
+                           path = read_string(args[1], i)
+                           if path.nil?
+                             builder.append_null
+                             next
+                           end
+                           if path != last_path
+                             last_path = path
+                             cached_steps = parse_json_path(path)
+                           end
+                         end
+                         fast_json_extract_slice(doc_bytes, cached_steps)
+                       else
+                         doc_bytes
+                       end
+              if target && (n = fast_json_length(target))
+                builder.append(n)
+              else
+                builder.append_null
+              end
             end
           end
           builder.finish
@@ -550,39 +1293,50 @@ module Querious
 
       session.register_udf("json_keys", Columnar::DataType.utf8_view) do |args, pool|
         raise ArgumentError.new("json_keys expects 1 or 2 arguments") unless args.size == 1 || args.size == 2
-        len = args[0].length
+        doc_arg = args[0]
+        len = doc_arg.length
         builder = Columnar::Utf8ViewArrayBuilder.new(len, pool: pool)
+        has_path = args.size == 2
+        const_path, const_steps = has_path ? resolve_constant_json_path(args[1]) : {true, [] of JsonPathStep}
         last_path : String? = nil
-        cached_steps = [] of JsonPathStep
+        cached_steps = const_steps || [] of JsonPathStep
+        fast_doc = doc_arg.is_a?(Columnar::Utf8ViewArray) ? doc_arg : nil
+        key_io = IO::Memory.new(128)
         begin
-          len.times do |i|
-            doc = read_string(args[0], i)
-            if doc.nil?
-              builder.append_null
-              next
-            end
-            target = if args.size == 2
-                       path = read_string(args[1], i)
-                       if path.nil?
-                         nil
-                       else
-                         if path != last_path
-                           last_path = path
-                           cached_steps = parse_json_path(path)
+          if has_path && const_path && const_steps.nil?
+            len.times { builder.append_null }
+          else
+            len.times do |i|
+              doc_bytes = if fd = fast_doc
+                            fd.null?(i) ? nil : fd.raw_bytes(i)
+                          else
+                            read_json_bytes(doc_arg, i)
+                          end
+              if doc_bytes.nil?
+                builder.append_null
+                next
+              end
+              target = if has_path
+                         unless const_path
+                           path = read_string(args[1], i)
+                           if path.nil?
+                             builder.append_null
+                             next
+                           end
+                           if path != last_path
+                             last_path = path
+                             cached_steps = parse_json_path(path)
+                           end
                          end
-                         json_extract_any(doc, cached_steps)
+                         fast_json_extract_slice(doc_bytes, cached_steps)
+                       else
+                         doc_bytes
                        end
-                     else
-                       begin
-                         JSON.parse(doc)
-                       rescue JSON::ParseException
-                         nil
-                       end
-                     end
-            if target && (h = target.raw.as?(Hash))
-              builder.append(h.keys.to_json)
-            else
-              builder.append_null
+              if target && fast_json_keys_into(target, key_io)
+                builder.append_bytes(key_io.to_slice)
+              else
+                builder.append_null
+              end
             end
           end
           builder.finish

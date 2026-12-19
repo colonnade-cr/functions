@@ -15,3 +15,6 @@ dependencies:
   querious-engine:
     github: querious-cr/engine
     branch: main
+  querious-variant:
+    github: querious-cr/variant
+    branch: main
