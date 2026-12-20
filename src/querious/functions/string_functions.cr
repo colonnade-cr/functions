@@ -159,15 +159,117 @@ module Querious
       end
     end
 
+    @[AlwaysInline]
+    private def self.bytes_all_ascii?(ptr : Pointer(UInt8), len : Int32) : Bool
+      i = 0
+      while i + 8 <= len
+        w = 0_u64
+        Intrinsics.memcpy(pointerof(w).as(Void*), (ptr + i).as(Void*), 8_u64, false)
+        return false if (w & 0x8080_8080_8080_8080_u64) != 0_u64
+        i += 8
+      end
+      while i < len
+        return false if ptr[i] >= 0x80_u8
+        i += 1
+      end
+      true
+    end
+
+    @[AlwaysInline]
+    private def self.utf8_char_length(ptr : Pointer(UInt8), byte_len : Int32) : Int64
+      return byte_len.to_i64 if bytes_all_ascii?(ptr, byte_len)
+      chars = 0_i64
+      i = 0
+      while i < byte_len
+        chars += 1_i64 if (ptr[i] & 0xC0_u8) != 0x80_u8
+        i += 1
+      end
+      chars
+    end
+
+    private def self.ascii_case_transform(
+      arr : Columnar::Utf8ViewArray,
+      pool : Columnar::MemoryPool,
+      to_lower : Bool,
+    ) : Columnar::Utf8ViewArray
+      len = arr.length
+      vptr = arr.views_ptr
+      valid = arr.validity
+      has_nulls = !valid.nil? && arr.null_count > 0
+      lo_bound = to_lower ? 'A'.ord.to_u8 : 'a'.ord.to_u8
+      hi_bound = to_lower ? 'Z'.ord.to_u8 : 'z'.ord.to_u8
+
+      builder = Columnar::Utf8ViewArrayBuilder.new(len, pool: pool)
+      begin
+        i = 0
+        while i < len
+          if has_nulls && valid.not_nil!.null?(i)
+            builder.append_null
+          else
+            sv = vptr[i]
+            blen = sv.length
+            if blen == 0
+              builder.append_bytes(Bytes.empty)
+            elsif blen <= Columnar::StringView::INLINE_MAX_LEN
+              if ((sv.prefix | sv.word_a.to_u32! | sv.word_b.to_u32!) & 0x8080_8080_u32) == 0_u32
+                src = (vptr + i).as(Pointer(UInt8)) + 4
+                builder.append_with_bytes(blen) do |dst|
+                  k = 0
+                  while k < blen
+                    b = src[k]
+                    if b >= lo_bound && b <= hi_bound
+                      b = to_lower ? (b | 0x20_u8) : (b & ~0x20_u8)
+                    end
+                    dst[k] = b
+                    k += 1
+                  end
+                end
+              else
+                raw = arr.raw_bytes(i)
+                builder.append(to_lower ? String.new(raw).downcase : String.new(raw).upcase)
+              end
+            else
+              raw = arr.raw_bytes(i)
+              src = raw.to_unsafe
+              if bytes_all_ascii?(src, blen)
+                builder.append_with_bytes(blen) do |dst|
+                  k = 0
+                  while k < blen
+                    b = src[k]
+                    if b >= lo_bound && b <= hi_bound
+                      b = to_lower ? (b | 0x20_u8) : (b & ~0x20_u8)
+                    end
+                    dst[k] = b
+                    k += 1
+                  end
+                end
+              else
+                builder.append(to_lower ? String.new(raw).downcase : String.new(raw).upcase)
+              end
+            end
+          end
+          i += 1
+        end
+        builder.finish
+      rescue ex
+        builder.release
+        raise ex
+      end
+    end
+
     private def self.register_string_functions(session : Session) : Nil
       # lower(s)
-      session.register_udf("lower", Columnar::DataType.utf8_view) do |args, pool|
+      lower_fn = ->(args : Array(Columnar::ColumnArray), pool : Columnar::MemoryPool) : Columnar::ColumnArray do
         raise ArgumentError.new("lower expects 1 argument") unless args.size == 1
-        len = args[0].length
+        arg0 = args[0]
+        if arg0.is_a?(Columnar::Utf8ViewArray)
+          return ascii_case_transform(arg0, pool, to_lower: true)
+        end
+        len = arg0.length
         builder = Columnar::Utf8ViewArrayBuilder.new(len, pool: pool)
         begin
           len.times do |i|
-            if s = read_string(args[0], i)
+            if s = read_string(arg0, i)
               builder.append(s.downcase)
             else
               builder.append_null
@@ -179,15 +281,20 @@ module Querious
           raise ex
         end
       end
+      session.register_udf(BlockScalarUDF.new("lower", Columnar::DataType.utf8_view, accepts_constants: true, &lower_fn))
 
       # upper(s)
-      session.register_udf("upper", Columnar::DataType.utf8_view) do |args, pool|
+      upper_fn = ->(args : Array(Columnar::ColumnArray), pool : Columnar::MemoryPool) : Columnar::ColumnArray do
         raise ArgumentError.new("upper expects 1 argument") unless args.size == 1
-        len = args[0].length
+        arg0 = args[0]
+        if arg0.is_a?(Columnar::Utf8ViewArray)
+          return ascii_case_transform(arg0, pool, to_lower: false)
+        end
+        len = arg0.length
         builder = Columnar::Utf8ViewArrayBuilder.new(len, pool: pool)
         begin
           len.times do |i|
-            if s = read_string(args[0], i)
+            if s = read_string(arg0, i)
               builder.append(s.upcase)
             else
               builder.append_null
@@ -199,15 +306,50 @@ module Querious
           raise ex
         end
       end
+      session.register_udf(BlockScalarUDF.new("upper", Columnar::DataType.utf8_view, accepts_constants: true, &upper_fn))
 
       # char_length(s) / character_length(s) / length(s)
       char_length_fn = ->(args : Array(Columnar::ColumnArray), pool : Columnar::MemoryPool) : Columnar::ColumnArray do
         raise ArgumentError.new("char_length expects 1 argument") unless args.size == 1
-        len = args[0].length
+        arg0 = args[0]
+        len = arg0.length
+        if arg0.is_a?(Columnar::Utf8ViewArray)
+          out_buf = Columnar::AlignedBuffer.allocate(len.to_i64 * sizeof(Int64), pool: pool, zero: false)
+          begin
+            out_ptr = out_buf.as_ptr(Int64)
+            vptr = arg0.views_ptr
+            valid = arg0.validity
+            has_nulls = !valid.nil? && arg0.null_count > 0
+            i = 0
+            while i < len
+              if has_nulls && valid.not_nil!.null?(i)
+                out_ptr[i] = 0_i64
+              else
+                sv = vptr[i]
+                blen = sv.length
+                if blen <= Columnar::StringView::INLINE_MAX_LEN
+                  if ((sv.prefix | sv.word_a.to_u32! | sv.word_b.to_u32!) & 0x8080_8080_u32) == 0_u32
+                    out_ptr[i] = blen.to_i64
+                  else
+                    out_ptr[i] = utf8_char_length((vptr + i).as(Pointer(UInt8)) + 4, blen)
+                  end
+                else
+                  raw = arg0.raw_bytes(i)
+                  out_ptr[i] = utf8_char_length(raw.to_unsafe, blen)
+                end
+              end
+              i += 1
+            end
+            return Columnar::Int64Array.new(out_buf, len, valid.try(&.retain))
+          rescue ex
+            out_buf.release
+            raise ex
+          end
+        end
         builder = Columnar::PrimitiveArrayBuilder(Int64).new(len, pool: pool)
         begin
           len.times do |i|
-            if s = read_string(args[0], i)
+            if s = read_string(arg0, i)
               builder.append(s.size.to_i64)
             else
               builder.append_null
@@ -219,9 +361,9 @@ module Querious
           raise ex
         end
       end
-      session.register_udf(BlockScalarUDF.new("char_length", Columnar::DataType.int64, &char_length_fn))
-      session.register_udf(BlockScalarUDF.new("character_length", Columnar::DataType.int64, &char_length_fn))
-      session.register_udf(BlockScalarUDF.new("length", Columnar::DataType.int64, &char_length_fn))
+      session.register_udf(BlockScalarUDF.new("char_length", Columnar::DataType.int64, accepts_constants: true, &char_length_fn))
+      session.register_udf(BlockScalarUDF.new("character_length", Columnar::DataType.int64, accepts_constants: true, &char_length_fn))
+      session.register_udf(BlockScalarUDF.new("length", Columnar::DataType.int64, accepts_constants: true, &char_length_fn))
 
       # trim(s [, chars]) / btrim(s [, chars])
       btrim_fn = ->(args : Array(Columnar::ColumnArray), pool : Columnar::MemoryPool) : Columnar::ColumnArray do
@@ -770,20 +912,106 @@ module Querious
       end
 
       # concat(a, b, ...)
-      session.register_udf("concat", Columnar::DataType.utf8_view, nullable: false) do |args, pool|
+      concat_fn = ->(args : Array(Columnar::ColumnArray), pool : Columnar::MemoryPool) : Columnar::ColumnArray do
         raise ArgumentError.new("concat expects at least 1 argument") if args.empty?
         len = args[0].length
+        nargs = args.size
+
+        # Zero-GC fast path when all arguments are Utf8ViewArray / ConstantArray(Utf8ViewArray) / NullColumnArray
+        all_utf8 = true
+        utf8_arrs = Array(Columnar::Utf8ViewArray?).new(nargs)
+        is_const = Array(Bool).new(nargs)
+        any_null = false
+        args.each do |a|
+          cur = a
+          const_flag = false
+          while cur.is_a?(Columnar::ConstantArray)
+            cur = cur.value
+            const_flag = true
+          end
+          if cur.is_a?(Columnar::NullColumnArray)
+            utf8_arrs << nil
+            is_const << true
+            any_null = true
+          elsif cur.is_a?(Columnar::Utf8ViewArray)
+            utf8_arrs << cur
+            is_const << const_flag
+            any_null = true if cur.null_count > 0
+          else
+            all_utf8 = false
+            break
+          end
+        end
+
         builder = Columnar::Utf8ViewArrayBuilder.new(len, pool: pool)
         begin
-          len.times do |i|
-            str = String.build do |io|
-              args.each do |arg|
-                if piece = read_as_string(arg, i)
-                  io << piece
+          if all_utf8
+            u_ptr = utf8_arrs.to_unsafe
+            c_ptr = is_const.to_unsafe
+            if !any_null && nargs == 3 && !c_ptr[0] && c_ptr[1] && !c_ptr[2]
+              # Very common 3-arg pattern: CONCAT(col0, 'const_sep', col2)
+              a0 = u_ptr[0].not_nil!
+              sep_bytes = u_ptr[1].not_nil!.raw_bytes(0)
+              sep_ptr = sep_bytes.to_unsafe
+              sep_len = sep_bytes.size
+              a2 = u_ptr[2].not_nil!
+              i = 0
+              while i < len
+                b0 = a0.raw_bytes(i)
+                b2 = a2.raw_bytes(i)
+                tot = b0.size + sep_len + b2.size
+                builder.append_with_bytes(tot) do |dst|
+                  Columnar::AlignedLibC.memcpy(dst.as(Void*), b0.to_unsafe.as(Void*), b0.size.to_u64) if b0.size > 0
+                  Columnar::AlignedLibC.memcpy((dst + b0.size).as(Void*), sep_ptr.as(Void*), sep_len.to_u64) if sep_len > 0
+                  Columnar::AlignedLibC.memcpy((dst + b0.size + sep_len).as(Void*), b2.to_unsafe.as(Void*), b2.size.to_u64) if b2.size > 0
                 end
+                i += 1
+              end
+            else
+              i = 0
+              while i < len
+                tot = 0
+                k = 0
+                while k < nargs
+                  if ua = u_ptr[k]
+                    row = c_ptr[k] ? 0 : i
+                    unless any_null && ua.null?(row)
+                      tot += ua.views_ptr[row].length
+                    end
+                  end
+                  k += 1
+                end
+                builder.append_with_bytes(tot) do |dst|
+                  off = 0
+                  k2 = 0
+                  while k2 < nargs
+                    if ua = u_ptr[k2]
+                      row = c_ptr[k2] ? 0 : i
+                      unless any_null && ua.null?(row)
+                        raw = ua.raw_bytes(row)
+                        if raw.size > 0
+                          Columnar::AlignedLibC.memcpy((dst + off).as(Void*), raw.to_unsafe.as(Void*), raw.size.to_u64)
+                          off += raw.size
+                        end
+                      end
+                    end
+                    k2 += 1
+                  end
+                end
+                i += 1
               end
             end
-            builder.append(str)
+          else
+            len.times do |i|
+              str = String.build do |io|
+                args.each do |arg|
+                  if piece = read_as_string(arg, i)
+                    io << piece
+                  end
+                end
+              end
+              builder.append(str)
+            end
           end
           builder.finish
         rescue ex
@@ -791,6 +1019,7 @@ module Querious
           raise ex
         end
       end
+      session.register_udf(BlockScalarUDF.new("concat", Columnar::DataType.utf8_view, nullable: false, accepts_constants: true, &concat_fn))
 
       # concat_ws(sep, a, b, ...)
       session.register_udf("concat_ws", Columnar::DataType.utf8_view) do |args, pool|
