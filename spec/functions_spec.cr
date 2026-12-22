@@ -1,7 +1,7 @@
 require "./spec_helper"
 
 include Querious
-include Querious::Columnar
+include Arrow
 
 describe "Standard SQL + JSON + Math/Hash Function Library" do
   it "executes JSON extraction functions via SQL with zero leaks" do
@@ -338,7 +338,9 @@ describe "Streaming Approximate Sketches" do
             json_get(payload, '$.nil_val') AS nil_json,
             json_get_str(payload, '$.nil_val') AS nil_str,
             json_get_bool(payload, '$.nil_val') AS nil_bool,
-            json_get_str(payload, '$["foo.bar"]') AS dotted
+            json_get_str(payload, '$["foo.bar"]') AS dotted,
+            payload->>'foo.bar' AS arrow_dotted,
+            payload->'foo.bar' AS arrow_dotted_raw
           FROM jedge
         SQL
         results = session.collect(session.sql(sql))
@@ -357,6 +359,8 @@ describe "Streaming Approximate Sketches" do
           r["nil_str"].as(Utf8ViewArray).to_a.should eq([nil, "true", nil, nil])
           r["nil_bool"].as(BooleanArray).to_a.should eq([nil, true, nil, nil])
           r["dotted"].as(Utf8ViewArray).to_a.should eq(["dotted", nil, nil, nil])
+          r["arrow_dotted"].as(Utf8ViewArray).to_a.should eq(["dotted", nil, nil, nil])
+          r["arrow_dotted_raw"].as(Utf8ViewArray).to_a.should eq(["\"dotted\"", nil, nil, nil])
         ensure
           results.each(&.release)
         end

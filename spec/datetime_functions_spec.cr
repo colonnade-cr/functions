@@ -1,7 +1,7 @@
 require "./spec_helper"
 
 include Querious
-include Querious::Columnar
+include Arrow
 
 describe "Date/Time Functions (DataFusion parity + TimeUnit/Date32 fixes)" do
   it "honors Timestamp TimeUnit (Second, Millisecond, Microsecond, Nanosecond) and Date32 in date_trunc & extract" do

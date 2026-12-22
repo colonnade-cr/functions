@@ -1,7 +1,7 @@
 require "./spec_helper"
 
 include Querious
-include Querious::Columnar
+include Arrow
 
 describe "Math Functions (DataFusion parity)" do
   it "fixes abs(): ConstantArray, unsigned ints, null slots, and guards Int::MIN safely without leaks" do

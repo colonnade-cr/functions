@@ -425,12 +425,12 @@ module Querious
     # ------------------------------------------------------------------
     # List-Element Readers for SQL UDF Registration
     # ------------------------------------------------------------------
-    private def self.read_float_list(arr : Columnar::ColumnArray, row : Int32) : Array(Float64)?
-      if arr.is_a?(Columnar::ConstantArray)
+    private def self.read_float_list(arr : Arrow::ColumnArray, row : Int32) : Array(Float64)?
+      if arr.is_a?(Arrow::ConstantArray)
         return read_float_list(arr.value, 0)
       end
       return nil if arr.null?(row)
-      la = arr.as(Columnar::ListArray)
+      la = arr.as(Arrow::ListArray)
       s, e = la.value_range(row)
       vals = Array(Float64).new(e - s)
       k = s
@@ -443,12 +443,12 @@ module Querious
       vals
     end
 
-    private def self.read_nullable_float_list(arr : Columnar::ColumnArray, row : Int32) : Array(Float64?)?
-      if arr.is_a?(Columnar::ConstantArray)
+    private def self.read_nullable_float_list(arr : Arrow::ColumnArray, row : Int32) : Array(Float64?)?
+      if arr.is_a?(Arrow::ConstantArray)
         return read_nullable_float_list(arr.value, 0)
       end
       return nil if arr.null?(row)
-      la = arr.as(Columnar::ListArray)
+      la = arr.as(Arrow::ListArray)
       s, e = la.value_range(row)
       vals = Array(Float64?).new(e - s)
       k = s
@@ -459,12 +459,12 @@ module Querious
       vals
     end
 
-    private def self.read_int64_list(arr : Columnar::ColumnArray, row : Int32) : Array(Int64)?
-      if arr.is_a?(Columnar::ConstantArray)
+    private def self.read_int64_list(arr : Arrow::ColumnArray, row : Int32) : Array(Int64)?
+      if arr.is_a?(Arrow::ConstantArray)
         return read_int64_list(arr.value, 0)
       end
       return nil if arr.null?(row)
-      la = arr.as(Columnar::ListArray)
+      la = arr.as(Arrow::ListArray)
       s, e = la.value_range(row)
       vals = Array(Int64).new(e - s)
       k = s
@@ -482,10 +482,10 @@ module Querious
     # ------------------------------------------------------------------
     private def self.register_observability_functions(session : Session) : Nil
       # rate(values_list, timestamps_list) -> Float64
-      session.register_udf("rate", Columnar::DataType.float64) do |args, pool|
+      session.register_udf("rate", Arrow::DataType.float64) do |args, pool|
         raise ArgumentError.new("rate expects 2 arguments (values, timestamps)") unless args.size == 2
         len = args[0].length
-        builder = Columnar::PrimitiveArrayBuilder(Float64).new(len, pool: pool)
+        builder = Arrow::PrimitiveArrayBuilder(Float64).new(len, pool: pool)
         begin
           len.times do |i|
             vals = read_float_list(args[0], i)
@@ -504,10 +504,10 @@ module Querious
       end
 
       # irate(values_list, timestamps_list) -> Float64
-      session.register_udf("irate", Columnar::DataType.float64) do |args, pool|
+      session.register_udf("irate", Arrow::DataType.float64) do |args, pool|
         raise ArgumentError.new("irate expects 2 arguments (values, timestamps)") unless args.size == 2
         len = args[0].length
-        builder = Columnar::PrimitiveArrayBuilder(Float64).new(len, pool: pool)
+        builder = Arrow::PrimitiveArrayBuilder(Float64).new(len, pool: pool)
         begin
           len.times do |i|
             vals = read_float_list(args[0], i)
@@ -526,10 +526,10 @@ module Querious
       end
 
       # increase(values_list, timestamps_list) -> Float64
-      session.register_udf("increase", Columnar::DataType.float64) do |args, pool|
+      session.register_udf("increase", Arrow::DataType.float64) do |args, pool|
         raise ArgumentError.new("increase expects 2 arguments (values, timestamps)") unless args.size == 2
         len = args[0].length
-        builder = Columnar::PrimitiveArrayBuilder(Float64).new(len, pool: pool)
+        builder = Arrow::PrimitiveArrayBuilder(Float64).new(len, pool: pool)
         begin
           len.times do |i|
             vals = read_float_list(args[0], i)
@@ -548,10 +548,10 @@ module Querious
       end
 
       # delta(values_list, timestamps_list) -> Float64
-      session.register_udf("delta", Columnar::DataType.float64) do |args, pool|
+      session.register_udf("delta", Arrow::DataType.float64) do |args, pool|
         raise ArgumentError.new("delta expects 2 arguments (values, timestamps)") unless args.size == 2
         len = args[0].length
-        builder = Columnar::PrimitiveArrayBuilder(Float64).new(len, pool: pool)
+        builder = Arrow::PrimitiveArrayBuilder(Float64).new(len, pool: pool)
         begin
           len.times do |i|
             vals = read_float_list(args[0], i)
@@ -570,10 +570,10 @@ module Querious
       end
 
       # histogram_quantile(q, bounds_list, counts_list) -> Float64
-      session.register_udf("histogram_quantile", Columnar::DataType.float64) do |args, pool|
+      session.register_udf("histogram_quantile", Arrow::DataType.float64) do |args, pool|
         raise ArgumentError.new("histogram_quantile expects 3 arguments (q, bounds, counts)") unless args.size == 3
         len = args[0].length
-        builder = Columnar::PrimitiveArrayBuilder(Float64).new(len, pool: pool)
+        builder = Arrow::PrimitiveArrayBuilder(Float64).new(len, pool: pool)
         begin
           len.times do |i|
             q = read_float64(args[0], i)
@@ -593,10 +593,10 @@ module Querious
       end
 
       # exp_histogram_quantile(q, scale, zero_count, zero_threshold, pos_offset, pos_counts, neg_offset, neg_counts) -> Float64
-      session.register_udf("exp_histogram_quantile", Columnar::DataType.float64) do |args, pool|
+      session.register_udf("exp_histogram_quantile", Arrow::DataType.float64) do |args, pool|
         raise ArgumentError.new("exp_histogram_quantile expects 8 arguments (q, scale, zero_count, zero_threshold, pos_offset, pos_counts, neg_offset, neg_counts)") unless args.size == 8
         len = args[0].length
-        builder = Columnar::PrimitiveArrayBuilder(Float64).new(len, pool: pool)
+        builder = Arrow::PrimitiveArrayBuilder(Float64).new(len, pool: pool)
         begin
           len.times do |i|
             q = read_float64(args[0], i)
@@ -622,13 +622,13 @@ module Querious
       end
 
       # time_bucket_gapfill(timestamps_list, values_list, start_ts, end_ts, step_ns, strategy?) -> List<Float64>
-      session.register_udf("time_bucket_gapfill", Columnar::DataType.list(Columnar::DataType.float64)) do |args, pool|
+      session.register_udf("time_bucket_gapfill", Arrow::DataType.list(Arrow::DataType.float64)) do |args, pool|
         unless args.size == 5 || args.size == 6
           raise ArgumentError.new("time_bucket_gapfill expects 5 or 6 arguments (timestamps, values, start_ts, end_ts, step_ns, strategy?)")
         end
         len = args[0].length
-        lb = Columnar::ListArrayBuilder.new(len, pool: pool)
-        vb = Columnar::PrimitiveArrayBuilder(Float64).new(len * 4, pool: pool)
+        lb = Arrow::ListArrayBuilder.new(len, pool: pool)
+        vb = Arrow::PrimitiveArrayBuilder(Float64).new(len * 4, pool: pool)
         begin
           len.times do |i|
             ts = read_int64_list(args[0], i)
@@ -651,7 +651,7 @@ module Querious
           end
           child = vb.finish
           begin
-            lb.finish(child, Columnar::DataType.list(Columnar::DataType.float64))
+            lb.finish(child, Arrow::DataType.list(Arrow::DataType.float64))
           rescue ex
             child.release
             raise ex
@@ -664,13 +664,13 @@ module Querious
       end
 
       # safe_regexp_match(str, pattern) -> Boolean (ReDoS-guarded)
-      session.register_udf("safe_regexp_match", Columnar::DataType.boolean) do |args, pool|
+      session.register_udf("safe_regexp_match", Arrow::DataType.boolean) do |args, pool|
         raise ArgumentError.new("safe_regexp_match expects 2 arguments (str, pattern)") unless args.size == 2
         len = args[0].length
-        words = Columnar::ValidityBitmap.words_for_bits(len)
-        val_buf = Columnar::AlignedBuffer.allocate(words * 8, pool: pool, zero: true)
+        words = Arrow::ValidityBitmap.words_for_bits(len)
+        val_buf = Arrow::AlignedBuffer.allocate(words * 8, pool: pool, zero: true)
         val_ptr = val_buf.data_ptr
-        vb = Columnar::ValidityBitmapBuilder.new(len, pool: pool)
+        vb = Arrow::ValidityBitmapBuilder.new(len, pool: pool)
         last_pat : String? = nil
         cached_re : Regex? = nil
 
@@ -695,7 +695,7 @@ module Querious
             end
             vb.append(true)
           end
-          Columnar::BooleanArray.new(Columnar::ValidityBitmap.new(val_buf, 0, len), vb.finish, len)
+          Arrow::BooleanArray.new(Arrow::ValidityBitmap.new(val_buf, 0, len), vb.finish, len)
         rescue ex
           val_buf.release
           vb.release

@@ -7,19 +7,19 @@ module Querious
     # (Apache DataFusion datafusion-functions-nested parity)
     # ------------------------------------------------------------------
 
-    private def self.unwrap_list_row(arr : Columnar::ColumnArray, row : Int32) : {Columnar::ListArray?, Int32}
+    private def self.unwrap_list_row(arr : Arrow::ColumnArray, row : Int32) : {Arrow::ListArray?, Int32}
       u_arr, u_idx = unwrap_row(arr, row)
-      return {nil, 0} if u_arr.is_a?(Columnar::NullColumnArray) || u_arr.null?(u_idx)
-      {u_arr.as(Columnar::ListArray), u_idx}
+      return {nil, 0} if u_arr.is_a?(Arrow::NullColumnArray) || u_arr.null?(u_idx)
+      {u_arr.as(Arrow::ListArray), u_idx}
     end
 
-    private def self.unwrap_map_row(arr : Columnar::ColumnArray, row : Int32) : {Columnar::MapArray?, Int32}
+    private def self.unwrap_map_row(arr : Arrow::ColumnArray, row : Int32) : {Arrow::MapArray?, Int32}
       u_arr, u_idx = unwrap_row(arr, row)
-      return {nil, 0} if u_arr.is_a?(Columnar::NullColumnArray) || u_arr.null?(u_idx)
-      {u_arr.as(Columnar::MapArray), u_idx}
+      return {nil, 0} if u_arr.is_a?(Arrow::NullColumnArray) || u_arr.null?(u_idx)
+      {u_arr.as(Arrow::MapArray), u_idx}
     end
 
-    private def self.flatten_leaf_type(dt : Columnar::DataType) : Columnar::DataType
+    private def self.flatten_leaf_type(dt : Arrow::DataType) : Arrow::DataType
       cur = dt
       while cur.list?
         cur = cur.list_element_type
@@ -28,13 +28,13 @@ module Querious
     end
 
     private def self.collect_flattened_refs(
-      la : Columnar::ListArray,
+      la : Arrow::ListArray,
       row : Int32,
       out_refs : Array(ArrayRef?),
     ) : Nil
       s, e = la.value_range(row)
       vals = la.values
-      if vals.is_a?(Columnar::ListArray)
+      if vals.is_a?(Arrow::ListArray)
         (s...e).each do |k|
           next if vals.null?(k)
           collect_flattened_refs(vals, k, out_refs)
@@ -46,14 +46,14 @@ module Querious
       end
     end
 
-    private def self.recursive_cardinality(arr : Columnar::ColumnArray, row : Int32) : Int64
+    private def self.recursive_cardinality(arr : Arrow::ColumnArray, row : Int32) : Int64
       u_arr, u_idx = unwrap_row(arr, row)
-      return 0_i64 if u_arr.is_a?(Columnar::NullColumnArray) || u_arr.null?(u_idx)
+      return 0_i64 if u_arr.is_a?(Arrow::NullColumnArray) || u_arr.null?(u_idx)
       case u_arr
-      when Columnar::ListArray
+      when Arrow::ListArray
         s, e = u_arr.value_range(u_idx)
         vals = u_arr.values
-        if vals.is_a?(Columnar::ListArray)
+        if vals.is_a?(Arrow::ListArray)
           total = 0_i64
           (s...e).each do |k|
             total += recursive_cardinality(vals, k) unless vals.null?(k)
@@ -62,7 +62,7 @@ module Querious
         else
           (e - s).to_i64
         end
-      when Columnar::MapArray
+      when Arrow::MapArray
         u_arr.map_length(u_idx).to_i64
       else
         raise TypeError.new("cardinality expects List or Map, got #{u_arr.data_type}")
@@ -70,9 +70,9 @@ module Querious
     end
 
     private def self.list_contains_element?(
-      la : Columnar::ListArray,
+      la : Arrow::ListArray,
       row : Int32,
-      needle_arr : Columnar::ColumnArray,
+      needle_arr : Arrow::ColumnArray,
       needle_idx : Int32,
     ) : Bool
       s, e = la.value_range(row)
@@ -84,13 +84,13 @@ module Querious
     end
 
     private def self.build_series_list(
-      args : Array(Columnar::ColumnArray),
+      args : Array(Arrow::ColumnArray),
       inclusive : Bool,
-      pool : Columnar::MemoryPool,
-    ) : Columnar::ListArray
+      pool : Arrow::MemoryPool,
+    ) : Arrow::ListArray
       len = args[0].length
-      list_builder = Columnar::ListArrayBuilder.new(len, pool: pool)
-      val_builder = Columnar::PrimitiveArrayBuilder(Int64).new(len * 4, pool: pool)
+      list_builder = Arrow::ListArrayBuilder.new(len, pool: pool)
+      val_builder = Arrow::PrimitiveArrayBuilder(Int64).new(len * 4, pool: pool)
       begin
         len.times do |i|
           start_v : Int64?
@@ -139,7 +139,7 @@ module Querious
 
         values = val_builder.finish
         begin
-          list_builder.finish(values, Columnar::DataType.list(Columnar::DataType.int64))
+          list_builder.finish(values, Arrow::DataType.list(Arrow::DataType.int64))
         rescue ex
           values.release
           raise ex
@@ -157,26 +157,26 @@ module Querious
       # ------------------------------------------------------------------
       make_array_udf = DynamicScalarUDF.new(
         "make_array",
-        ->(arg_types : Array(Columnar::DataType)) do
-          elem_dt = arg_types.empty? ? Columnar::DataType.null : common_element_type(arg_types)
-          Columnar::DataType.list(elem_dt)
+        ->(arg_types : Array(Arrow::DataType)) do
+          elem_dt = arg_types.empty? ? Arrow::DataType.null : common_element_type(arg_types)
+          Arrow::DataType.list(elem_dt)
         end,
         nullable: false
       ) do |args, pool|
         if args.empty?
-          lb = Columnar::ListArrayBuilder.new(1, pool: pool)
+          lb = Arrow::ListArrayBuilder.new(1, pool: pool)
           begin
             lb.append_list(0)
-            lb.finish(Columnar::NullColumnArray.new(0), Columnar::DataType.list(Columnar::DataType.null))
+            lb.finish(Arrow::NullColumnArray.new(0), Arrow::DataType.list(Arrow::DataType.null))
           rescue ex
             lb.release
             raise ex
           end
         else
           elem_dt = common_element_type(args.map(&.data_type))
-          out_dt = Columnar::DataType.list(elem_dt)
+          out_dt = Arrow::DataType.list(elem_dt)
           len = args[0].length
-          lb = Columnar::ListArrayBuilder.new(len, pool: pool)
+          lb = Arrow::ListArrayBuilder.new(len, pool: pool)
           refs = Array(ArrayRef?).new(len * args.size)
           begin
             len.times do |i|
@@ -201,10 +201,10 @@ module Querious
       # ------------------------------------------------------------------
       # 2. array_length(arr [, dim]) & cardinality(arr_or_map) -> Int64
       # ------------------------------------------------------------------
-      session.register_udf("array_length", Columnar::DataType.int64) do |args, pool|
+      session.register_udf("array_length", Arrow::DataType.int64) do |args, pool|
         raise ArgumentError.new("array_length expects 1 or 2 arguments (arr [, dim])") unless args.size == 1 || args.size == 2
         len = args[0].length
-        builder = Columnar::PrimitiveArrayBuilder(Int64).new(len, pool: pool)
+        builder = Arrow::PrimitiveArrayBuilder(Int64).new(len, pool: pool)
         begin
           len.times do |i|
             la, idx = unwrap_list_row(args[0], i)
@@ -217,16 +217,16 @@ module Querious
               builder.append_null
               next
             end
-            cur_la : Columnar::ListArray? = la
+            cur_la : Arrow::ListArray? = la
             cur_idx = idx
             d = 1_i64
             while d < dim && cur_la
               s, e = cur_la.value_range(cur_idx)
-              if s >= e || !cur_la.values.is_a?(Columnar::ListArray)
+              if s >= e || !cur_la.values.is_a?(Arrow::ListArray)
                 cur_la = nil
                 break
               end
-              inner = cur_la.values.as(Columnar::ListArray)
+              inner = cur_la.values.as(Arrow::ListArray)
               if inner.null?(s)
                 cur_la = nil
                 break
@@ -248,14 +248,14 @@ module Querious
         end
       end
 
-      session.register_udf("cardinality", Columnar::DataType.int64) do |args, pool|
+      session.register_udf("cardinality", Arrow::DataType.int64) do |args, pool|
         raise ArgumentError.new("cardinality expects 1 argument") unless args.size == 1
         len = args[0].length
-        builder = Columnar::PrimitiveArrayBuilder(Int64).new(len, pool: pool)
+        builder = Arrow::PrimitiveArrayBuilder(Int64).new(len, pool: pool)
         begin
           len.times do |i|
             u_arr, u_idx = unwrap_row(args[0], i)
-            if u_arr.is_a?(Columnar::NullColumnArray) || u_arr.null?(u_idx)
+            if u_arr.is_a?(Arrow::NullColumnArray) || u_arr.null?(u_idx)
               builder.append_null
             else
               builder.append(recursive_cardinality(u_arr, u_idx))
@@ -271,32 +271,32 @@ module Querious
       # ------------------------------------------------------------------
       # 3. array_element(arr, idx) / element_at(arr_or_map, idx_or_key)
       # ------------------------------------------------------------------
-      element_at_return_type = ->(arg_types : Array(Columnar::DataType)) do
+      element_at_return_type = ->(arg_types : Array(Arrow::DataType)) do
         raise ArgumentError.new("array_element/element_at expects 2 arguments") unless arg_types.size == 2
         if arg_types[0].list?
           arg_types[0].list_element_type
         elsif arg_types[0].map?
           arg_types[0].map_value_type
         elsif arg_types[0].null?
-          Columnar::DataType.null
+          Arrow::DataType.null
         else
           raise TypeError.new("array_element/element_at expects List or Map, got #{arg_types[0]}")
         end
       end
 
-      element_at_fn = ->(args : Array(Columnar::ColumnArray), pool : Columnar::MemoryPool) : Columnar::ColumnArray do
+      element_at_fn = ->(args : Array(Arrow::ColumnArray), pool : Arrow::MemoryPool) : Arrow::ColumnArray do
         raise ArgumentError.new("array_element/element_at expects 2 arguments") unless args.size == 2
         len = args[0].length
         dt0 = args[0].data_type
         if dt0.null?
-          return Columnar::NullColumnArray.new(len)
+          return Arrow::NullColumnArray.new(len)
         elsif dt0.map?
           val_dt = dt0.map_value_type
           refs = Array(ArrayRef?).new(len, nil)
           len.times do |i|
             ma, m_idx = unwrap_map_row(args[0], i)
             k_arr, k_idx = unwrap_row(args[1], i)
-            next if ma.nil? || k_arr.is_a?(Columnar::NullColumnArray) || k_arr.null?(k_idx)
+            next if ma.nil? || k_arr.is_a?(Arrow::NullColumnArray) || k_arr.null?(k_idx)
             s, e = ma.entry_range(m_idx)
             found : Int32? = nil
             (s...e).each do |pos|
@@ -335,7 +335,7 @@ module Querious
       # ------------------------------------------------------------------
       array_slice_udf = DynamicScalarUDF.new(
         "array_slice",
-        ->(arg_types : Array(Columnar::DataType)) do
+        ->(arg_types : Array(Arrow::DataType)) do
           raise ArgumentError.new("array_slice expects 3 or 4 arguments") unless arg_types.size == 3 || arg_types.size == 4
           arg_types[0]
         end
@@ -344,7 +344,7 @@ module Querious
         len = args[0].length
         out_dt = args[0].data_type
         elem_dt = out_dt.list_element_type
-        lb = Columnar::ListArrayBuilder.new(len, pool: pool)
+        lb = Arrow::ListArrayBuilder.new(len, pool: pool)
         refs = [] of ArrayRef?
         begin
           len.times do |i|
@@ -414,12 +414,12 @@ module Querious
       # ------------------------------------------------------------------
       array_append_udf = DynamicScalarUDF.new(
         "array_append",
-        ->(arg_types : Array(Columnar::DataType)) do
+        ->(arg_types : Array(Arrow::DataType)) do
           raise ArgumentError.new("array_append expects 2 arguments (arr, elem)") unless arg_types.size == 2
           if arg_types[0].list?
-            Columnar::DataType.list(common_element_type([arg_types[0].list_element_type, arg_types[1]]))
+            Arrow::DataType.list(common_element_type([arg_types[0].list_element_type, arg_types[1]]))
           else
-            Columnar::DataType.list(arg_types[1])
+            Arrow::DataType.list(arg_types[1])
           end
         end,
         nullable: false
@@ -431,8 +431,8 @@ module Querious
                   else
                     args[1].data_type
                   end
-        out_dt = Columnar::DataType.list(elem_dt)
-        lb = Columnar::ListArrayBuilder.new(len, pool: pool)
+        out_dt = Arrow::DataType.list(elem_dt)
+        lb = Arrow::ListArrayBuilder.new(len, pool: pool)
         refs = [] of ArrayRef?
         begin
           len.times do |i|
@@ -463,12 +463,12 @@ module Querious
 
       array_prepend_udf = DynamicScalarUDF.new(
         "array_prepend",
-        ->(arg_types : Array(Columnar::DataType)) do
+        ->(arg_types : Array(Arrow::DataType)) do
           raise ArgumentError.new("array_prepend expects 2 arguments (elem, arr)") unless arg_types.size == 2
           if arg_types[1].list?
-            Columnar::DataType.list(common_element_type([arg_types[0], arg_types[1].list_element_type]))
+            Arrow::DataType.list(common_element_type([arg_types[0], arg_types[1].list_element_type]))
           else
-            Columnar::DataType.list(arg_types[0])
+            Arrow::DataType.list(arg_types[0])
           end
         end,
         nullable: false
@@ -480,8 +480,8 @@ module Querious
                   else
                     args[0].data_type
                   end
-        out_dt = Columnar::DataType.list(elem_dt)
-        lb = Columnar::ListArrayBuilder.new(len, pool: pool)
+        out_dt = Arrow::DataType.list(elem_dt)
+        lb = Arrow::ListArrayBuilder.new(len, pool: pool)
         refs = [] of ArrayRef?
         begin
           len.times do |i|
@@ -515,18 +515,18 @@ module Querious
       # ------------------------------------------------------------------
       array_concat_udf = DynamicScalarUDF.new(
         "array_concat",
-        ->(arg_types : Array(Columnar::DataType)) do
+        ->(arg_types : Array(Arrow::DataType)) do
           raise ArgumentError.new("array_concat expects at least 1 argument") if arg_types.empty?
           elem_types = arg_types.compact_map { |dt| dt.list? ? dt.list_element_type : nil }
-          Columnar::DataType.list(common_element_type(elem_types))
+          Arrow::DataType.list(common_element_type(elem_types))
         end
       ) do |args, pool|
         raise ArgumentError.new("array_concat expects at least 1 argument") if args.empty?
         len = args[0].length
         elem_types = args.compact_map { |a| a.data_type.list? ? a.data_type.list_element_type : nil }
         elem_dt = common_element_type(elem_types)
-        out_dt = Columnar::DataType.list(elem_dt)
-        lb = Columnar::ListArrayBuilder.new(len, pool: pool)
+        out_dt = Arrow::DataType.list(elem_dt)
+        lb = Arrow::ListArrayBuilder.new(len, pool: pool)
         refs = [] of ArrayRef?
         begin
           len.times do |i|
@@ -563,15 +563,15 @@ module Querious
       # ------------------------------------------------------------------
       # 7. array_contains / has / array_has / has_all / has_any -> Boolean
       # ------------------------------------------------------------------
-      array_has_fn = ->(args : Array(Columnar::ColumnArray), pool : Columnar::MemoryPool) : Columnar::ColumnArray do
+      array_has_fn = ->(args : Array(Arrow::ColumnArray), pool : Arrow::MemoryPool) : Arrow::ColumnArray do
         raise ArgumentError.new("array_contains/has expects 2 arguments (arr, elem)") unless args.size == 2
         len = args[0].length
-        builder = Columnar::BooleanArrayBuilder.new(len, pool: pool)
+        builder = Arrow::BooleanArrayBuilder.new(len, pool: pool)
         begin
           len.times do |i|
             la, l_idx = unwrap_list_row(args[0], i)
             n_arr, n_idx = unwrap_row(args[1], i)
-            if la.nil? || n_arr.is_a?(Columnar::NullColumnArray) || n_arr.null?(n_idx)
+            if la.nil? || n_arr.is_a?(Arrow::NullColumnArray) || n_arr.null?(n_idx)
               builder.append_null
             else
               builder.append(list_contains_element?(la, l_idx, n_arr, n_idx))
@@ -583,14 +583,14 @@ module Querious
           raise ex
         end
       end
-      session.register_udf(BlockScalarUDF.new("array_contains", Columnar::DataType.boolean, &array_has_fn))
-      session.register_udf(BlockScalarUDF.new("has", Columnar::DataType.boolean, &array_has_fn))
-      session.register_udf(BlockScalarUDF.new("array_has", Columnar::DataType.boolean, &array_has_fn))
+      session.register_udf(BlockScalarUDF.new("array_contains", Arrow::DataType.boolean, &array_has_fn))
+      session.register_udf(BlockScalarUDF.new("has", Arrow::DataType.boolean, &array_has_fn))
+      session.register_udf(BlockScalarUDF.new("array_has", Arrow::DataType.boolean, &array_has_fn))
 
-      has_all_fn = ->(args : Array(Columnar::ColumnArray), pool : Columnar::MemoryPool) : Columnar::ColumnArray do
+      has_all_fn = ->(args : Array(Arrow::ColumnArray), pool : Arrow::MemoryPool) : Arrow::ColumnArray do
         raise ArgumentError.new("has_all expects 2 arguments (arr1, arr2)") unless args.size == 2
         len = args[0].length
-        builder = Columnar::BooleanArrayBuilder.new(len, pool: pool)
+        builder = Arrow::BooleanArrayBuilder.new(len, pool: pool)
         begin
           len.times do |i|
             la1, idx1 = unwrap_list_row(args[0], i)
@@ -615,13 +615,13 @@ module Querious
           raise ex
         end
       end
-      session.register_udf(BlockScalarUDF.new("has_all", Columnar::DataType.boolean, &has_all_fn))
-      session.register_udf(BlockScalarUDF.new("array_has_all", Columnar::DataType.boolean, &has_all_fn))
+      session.register_udf(BlockScalarUDF.new("has_all", Arrow::DataType.boolean, &has_all_fn))
+      session.register_udf(BlockScalarUDF.new("array_has_all", Arrow::DataType.boolean, &has_all_fn))
 
-      has_any_fn = ->(args : Array(Columnar::ColumnArray), pool : Columnar::MemoryPool) : Columnar::ColumnArray do
+      has_any_fn = ->(args : Array(Arrow::ColumnArray), pool : Arrow::MemoryPool) : Arrow::ColumnArray do
         raise ArgumentError.new("has_any expects 2 arguments (arr1, arr2)") unless args.size == 2
         len = args[0].length
-        builder = Columnar::BooleanArrayBuilder.new(len, pool: pool)
+        builder = Arrow::BooleanArrayBuilder.new(len, pool: pool)
         begin
           len.times do |i|
             la1, idx1 = unwrap_list_row(args[0], i)
@@ -646,22 +646,22 @@ module Querious
           raise ex
         end
       end
-      session.register_udf(BlockScalarUDF.new("has_any", Columnar::DataType.boolean, &has_any_fn))
-      session.register_udf(BlockScalarUDF.new("array_has_any", Columnar::DataType.boolean, &has_any_fn))
+      session.register_udf(BlockScalarUDF.new("has_any", Arrow::DataType.boolean, &has_any_fn))
+      session.register_udf(BlockScalarUDF.new("array_has_any", Arrow::DataType.boolean, &has_any_fn))
 
       # ------------------------------------------------------------------
       # 8. array_position(arr, elem [, start_idx]) -> Int64 (1-based or NULL)
       # ------------------------------------------------------------------
-      session.register_udf("array_position", Columnar::DataType.int64) do |args, pool|
+      session.register_udf("array_position", Arrow::DataType.int64) do |args, pool|
         raise ArgumentError.new("array_position expects 2 or 3 arguments (arr, elem [, start])") unless args.size == 2 || args.size == 3
         len = args[0].length
-        builder = Columnar::PrimitiveArrayBuilder(Int64).new(len, pool: pool)
+        builder = Arrow::PrimitiveArrayBuilder(Int64).new(len, pool: pool)
         begin
           len.times do |i|
             la, l_idx = unwrap_list_row(args[0], i)
             n_arr, n_idx = unwrap_row(args[1], i)
             start_1 = args.size == 3 ? read_int64(args[2], i) : 1_i64
-            if la.nil? || n_arr.is_a?(Columnar::NullColumnArray) || n_arr.null?(n_idx) || start_1.nil?
+            if la.nil? || n_arr.is_a?(Arrow::NullColumnArray) || n_arr.null?(n_idx) || start_1.nil?
               builder.append_null
               next
             end
@@ -689,11 +689,11 @@ module Querious
       # ------------------------------------------------------------------
       # 9. array_remove / array_remove_all / array_remove_n -> List<T>
       # ------------------------------------------------------------------
-      array_remove_impl = ->(args : Array(Columnar::ColumnArray), max_removals_default : Int64, pool : Columnar::MemoryPool) : Columnar::ColumnArray do
+      array_remove_impl = ->(args : Array(Arrow::ColumnArray), max_removals_default : Int64, pool : Arrow::MemoryPool) : Arrow::ColumnArray do
         len = args[0].length
         out_dt = args[0].data_type
         elem_dt = out_dt.list_element_type
-        lb = Columnar::ListArrayBuilder.new(len, pool: pool)
+        lb = Arrow::ListArrayBuilder.new(len, pool: pool)
         refs = [] of ArrayRef?
         begin
           len.times do |i|
@@ -704,7 +704,7 @@ module Querious
             end
             limit = args.size == 3 ? (read_int64(args[2], i) || 0_i64) : max_removals_default
             n_arr, n_idx = unwrap_row(args[1], i)
-            n_is_null = n_arr.is_a?(Columnar::NullColumnArray) || n_arr.null?(n_idx)
+            n_is_null = n_arr.is_a?(Arrow::NullColumnArray) || n_arr.null?(n_idx)
             s, e = la.value_range(l_idx)
             removed = 0_i64
             count = 0
@@ -733,7 +733,7 @@ module Querious
 
       session.register_udf(DynamicScalarUDF.new(
         "array_remove",
-        ->(arg_types : Array(Columnar::DataType)) do
+        ->(arg_types : Array(Arrow::DataType)) do
           raise ArgumentError.new("array_remove expects 2 arguments (arr, elem)") unless arg_types.size == 2
           arg_types[0]
         end
@@ -744,7 +744,7 @@ module Querious
 
       session.register_udf(DynamicScalarUDF.new(
         "array_remove_all",
-        ->(arg_types : Array(Columnar::DataType)) do
+        ->(arg_types : Array(Arrow::DataType)) do
           raise ArgumentError.new("array_remove_all expects 2 arguments (arr, elem)") unless arg_types.size == 2
           arg_types[0]
         end
@@ -755,7 +755,7 @@ module Querious
 
       session.register_udf(DynamicScalarUDF.new(
         "array_remove_n",
-        ->(arg_types : Array(Columnar::DataType)) do
+        ->(arg_types : Array(Arrow::DataType)) do
           raise ArgumentError.new("array_remove_n expects 3 arguments (arr, elem, n)") unless arg_types.size == 3
           arg_types[0]
         end
@@ -769,7 +769,7 @@ module Querious
       # ------------------------------------------------------------------
       session.register_udf(DynamicScalarUDF.new(
         "array_distinct",
-        ->(arg_types : Array(Columnar::DataType)) do
+        ->(arg_types : Array(Arrow::DataType)) do
           raise ArgumentError.new("array_distinct expects 1 argument") unless arg_types.size == 1
           arg_types[0]
         end
@@ -778,7 +778,7 @@ module Querious
         len = args[0].length
         out_dt = args[0].data_type
         elem_dt = out_dt.list_element_type
-        lb = Columnar::ListArrayBuilder.new(len, pool: pool)
+        lb = Arrow::ListArrayBuilder.new(len, pool: pool)
         refs = [] of ArrayRef?
         begin
           len.times do |i|
@@ -818,7 +818,7 @@ module Querious
       # ------------------------------------------------------------------
       session.register_udf(DynamicScalarUDF.new(
         "array_sort",
-        ->(arg_types : Array(Columnar::DataType)) do
+        ->(arg_types : Array(Arrow::DataType)) do
           raise ArgumentError.new("array_sort expects 1 to 3 arguments") unless arg_types.size >= 1 && arg_types.size <= 3
           arg_types[0]
         end
@@ -827,7 +827,7 @@ module Querious
         len = args[0].length
         out_dt = args[0].data_type
         elem_dt = out_dt.list_element_type
-        lb = Columnar::ListArrayBuilder.new(len, pool: pool)
+        lb = Arrow::ListArrayBuilder.new(len, pool: pool)
         refs = [] of ArrayRef?
         begin
           len.times do |i|
@@ -903,7 +903,7 @@ module Querious
       # ------------------------------------------------------------------
       session.register_udf(DynamicScalarUDF.new(
         "array_reverse",
-        ->(arg_types : Array(Columnar::DataType)) do
+        ->(arg_types : Array(Arrow::DataType)) do
           raise ArgumentError.new("array_reverse expects 1 argument") unless arg_types.size == 1
           arg_types[0]
         end
@@ -912,7 +912,7 @@ module Querious
         len = args[0].length
         out_dt = args[0].data_type
         elem_dt = out_dt.list_element_type
-        lb = Columnar::ListArrayBuilder.new(len, pool: pool)
+        lb = Arrow::ListArrayBuilder.new(len, pool: pool)
         refs = [] of ArrayRef?
         begin
           len.times do |i|
@@ -943,16 +943,16 @@ module Querious
       # ------------------------------------------------------------------
       session.register_udf(DynamicScalarUDF.new(
         "array_repeat",
-        ->(arg_types : Array(Columnar::DataType)) do
+        ->(arg_types : Array(Arrow::DataType)) do
           raise ArgumentError.new("array_repeat expects 2 arguments (elem, count)") unless arg_types.size == 2
-          Columnar::DataType.list(arg_types[0])
+          Arrow::DataType.list(arg_types[0])
         end
       ) do |args, pool|
         raise ArgumentError.new("array_repeat expects 2 arguments (elem, count)") unless args.size == 2
         len = args[0].length
         elem_dt = args[0].data_type
-        out_dt = Columnar::DataType.list(elem_dt)
-        lb = Columnar::ListArrayBuilder.new(len, pool: pool)
+        out_dt = Arrow::DataType.list(elem_dt)
+        lb = Arrow::ListArrayBuilder.new(len, pool: pool)
         refs = [] of ArrayRef?
         begin
           len.times do |i|
@@ -983,18 +983,18 @@ module Querious
       # ------------------------------------------------------------------
       session.register_udf(DynamicScalarUDF.new(
         "array_union",
-        ->(arg_types : Array(Columnar::DataType)) do
+        ->(arg_types : Array(Arrow::DataType)) do
           raise ArgumentError.new("array_union expects 2 arguments") unless arg_types.size == 2
           elem_types = arg_types.compact_map { |dt| dt.list? ? dt.list_element_type : nil }
-          Columnar::DataType.list(common_element_type(elem_types))
+          Arrow::DataType.list(common_element_type(elem_types))
         end
       ) do |args, pool|
         raise ArgumentError.new("array_union expects 2 arguments") unless args.size == 2
         len = args[0].length
         elem_types = args.compact_map { |a| a.data_type.list? ? a.data_type.list_element_type : nil }
         elem_dt = common_element_type(elem_types)
-        out_dt = Columnar::DataType.list(elem_dt)
-        lb = Columnar::ListArrayBuilder.new(len, pool: pool)
+        out_dt = Arrow::DataType.list(elem_dt)
+        lb = Arrow::ListArrayBuilder.new(len, pool: pool)
         refs = [] of ArrayRef?
         begin
           len.times do |i|
@@ -1045,7 +1045,7 @@ module Querious
 
       session.register_udf(DynamicScalarUDF.new(
         "array_intersect",
-        ->(arg_types : Array(Columnar::DataType)) do
+        ->(arg_types : Array(Arrow::DataType)) do
           raise ArgumentError.new("array_intersect expects 2 arguments") unless arg_types.size == 2
           arg_types[0]
         end
@@ -1054,7 +1054,7 @@ module Querious
         len = args[0].length
         out_dt = args[0].data_type
         elem_dt = out_dt.list_element_type
-        lb = Columnar::ListArrayBuilder.new(len, pool: pool)
+        lb = Arrow::ListArrayBuilder.new(len, pool: pool)
         refs = [] of ArrayRef?
         begin
           len.times do |i|
@@ -1096,7 +1096,7 @@ module Querious
 
       session.register_udf(DynamicScalarUDF.new(
         "array_except",
-        ->(arg_types : Array(Columnar::DataType)) do
+        ->(arg_types : Array(Arrow::DataType)) do
           raise ArgumentError.new("array_except expects 2 arguments") unless arg_types.size == 2
           arg_types[0]
         end
@@ -1105,7 +1105,7 @@ module Querious
         len = args[0].length
         out_dt = args[0].data_type
         elem_dt = out_dt.list_element_type
-        lb = Columnar::ListArrayBuilder.new(len, pool: pool)
+        lb = Arrow::ListArrayBuilder.new(len, pool: pool)
         refs = [] of ArrayRef?
         begin
           len.times do |i|
@@ -1150,16 +1150,16 @@ module Querious
       # ------------------------------------------------------------------
       session.register_udf(DynamicScalarUDF.new(
         "flatten",
-        ->(arg_types : Array(Columnar::DataType)) do
+        ->(arg_types : Array(Arrow::DataType)) do
           raise ArgumentError.new("flatten expects 1 argument") unless arg_types.size == 1
-          Columnar::DataType.list(flatten_leaf_type(arg_types[0]))
+          Arrow::DataType.list(flatten_leaf_type(arg_types[0]))
         end
       ) do |args, pool|
         raise ArgumentError.new("flatten expects 1 argument") unless args.size == 1
         len = args[0].length
         leaf_dt = flatten_leaf_type(args[0].data_type)
-        out_dt = Columnar::DataType.list(leaf_dt)
-        lb = Columnar::ListArrayBuilder.new(len, pool: pool)
+        out_dt = Arrow::DataType.list(leaf_dt)
+        lb = Arrow::ListArrayBuilder.new(len, pool: pool)
         refs = [] of ArrayRef?
         begin
           len.times do |i|
@@ -1188,12 +1188,12 @@ module Querious
       # ------------------------------------------------------------------
       # 16. range(stop) / range(start, stop [, step]) & generate_series(start, stop [, step])
       # ------------------------------------------------------------------
-      session.register_udf("range", Columnar::DataType.list(Columnar::DataType.int64)) do |args, pool|
+      session.register_udf("range", Arrow::DataType.list(Arrow::DataType.int64)) do |args, pool|
         raise ArgumentError.new("range expects 1 to 3 arguments ([start,] stop [, step])") unless args.size >= 1 && args.size <= 3
         build_series_list(args, inclusive: false, pool: pool)
       end
 
-      session.register_udf("generate_series", Columnar::DataType.list(Columnar::DataType.int64)) do |args, pool|
+      session.register_udf("generate_series", Arrow::DataType.list(Arrow::DataType.int64)) do |args, pool|
         raise ArgumentError.new("generate_series expects 1 to 3 arguments (start, stop [, step])") unless args.size >= 1 && args.size <= 3
         build_series_list(args, inclusive: true, pool: pool)
       end
@@ -1201,10 +1201,10 @@ module Querious
       # ------------------------------------------------------------------
       # 17. array_to_string(arr, delim [, null_str]) -> Utf8View
       # ------------------------------------------------------------------
-      session.register_udf("array_to_string", Columnar::DataType.utf8_view) do |args, pool|
+      session.register_udf("array_to_string", Arrow::DataType.utf8_view) do |args, pool|
         raise ArgumentError.new("array_to_string expects 2 or 3 arguments (arr, delim [, null_str])") unless args.size == 2 || args.size == 3
         len = args[0].length
-        builder = Columnar::Utf8ViewArrayBuilder.new(len, pool: pool)
+        builder = Arrow::Utf8ViewArrayBuilder.new(len, pool: pool)
         begin
           len.times do |i|
             la, l_idx = unwrap_list_row(args[0], i)
@@ -1245,26 +1245,26 @@ module Querious
       # ------------------------------------------------------------------
       session.register_udf(DynamicScalarUDF.new(
         "struct",
-        ->(arg_types : Array(Columnar::DataType)) do
+        ->(arg_types : Array(Arrow::DataType)) do
           raise ArgumentError.new("struct expects at least 1 argument") if arg_types.empty?
-          fields = Array({String, Columnar::DataType}).new(arg_types.size) { |i| {"c#{i}", arg_types[i]} }
-          Columnar::DataType.struct_type(fields)
+          fields = Array({String, Arrow::DataType}).new(arg_types.size) { |i| {"c#{i}", arg_types[i]} }
+          Arrow::DataType.struct_type(fields)
         end,
         nullable: false
       ) do |args, pool|
         raise ArgumentError.new("struct expects at least 1 argument") if args.empty?
         len = args[0].length
         names = Array(String).new(args.size) { |i| "c#{i}" }
-        children = Array(Columnar::ColumnArray).new(args.size)
+        children = Array(Arrow::ColumnArray).new(args.size)
         begin
           args.each do |arg|
-            if arg.is_a?(Columnar::ConstantArray)
+            if arg.is_a?(Arrow::ConstantArray)
               children << Querious.materialize_if_constant(arg, pool)
             else
               children << arg.retain
             end
           end
-          Columnar::StructArray.new(names, children, len)
+          Arrow::StructArray.new(names, children, len)
         rescue ex
           children.each(&.release)
           raise ex
@@ -1273,21 +1273,21 @@ module Querious
 
       session.register_udf(DynamicScalarUDF.new(
         "named_struct",
-        ->(arg_types : Array(Columnar::DataType)) do
+        ->(arg_types : Array(Arrow::DataType)) do
           unless arg_types.size >= 2 && arg_types.size.even?
             raise ArgumentError.new("named_struct expects an even number of arguments >= 2 (k1, v1, ...)")
           end
           pair_count = arg_types.size // 2
-          fields = Array({String, Columnar::DataType}).new(pair_count) { |i| {"c#{i}", arg_types[i * 2 + 1]} }
-          Columnar::DataType.struct_type(fields)
+          fields = Array({String, Arrow::DataType}).new(pair_count) { |i| {"c#{i}", arg_types[i * 2 + 1]} }
+          Arrow::DataType.struct_type(fields)
         end,
         nullable: false,
-        args_return_type_fn: ->(args : Array(LogicalExpr), schema : Columnar::Schema) do
+        args_return_type_fn: ->(args : Array(LogicalExpr), schema : Arrow::Schema) do
           unless args.size >= 2 && args.size.even?
             raise ArgumentError.new("named_struct expects an even number of arguments >= 2 (k1, v1, ...)")
           end
           pair_count = args.size // 2
-          fields = Array({String, Columnar::DataType}).new(pair_count) do |i|
+          fields = Array({String, Arrow::DataType}).new(pair_count) do |i|
             key_expr = args[i * 2]
             kname = if key_expr.is_a?(LiteralExpr) && (ks = key_expr.value.value).is_a?(String)
                       ks
@@ -1296,7 +1296,7 @@ module Querious
                     end
             {kname, args[i * 2 + 1].data_type(schema)}
           end
-          Columnar::DataType.struct_type(fields)
+          Arrow::DataType.struct_type(fields)
         end
       ) do |args, pool|
         unless args.size >= 2 && args.size.even?
@@ -1305,17 +1305,17 @@ module Querious
         pair_count = args.size // 2
         len = args[1].length
         names = Array(String).new(pair_count)
-        children = Array(Columnar::ColumnArray).new(pair_count)
+        children = Array(Arrow::ColumnArray).new(pair_count)
         begin
           pair_count.times do |p|
             key_name = len > 0 ? read_string(args[p * 2], 0) : "c#{p}"
             raise ArgumentError.new("named_struct field name at position #{p * 2} cannot be NULL") if key_name.nil?
             names << key_name
             val_arg = args[p * 2 + 1]
-            child = val_arg.is_a?(Columnar::ConstantArray) ? Querious.materialize_if_constant(val_arg, pool) : val_arg.retain
+            child = val_arg.is_a?(Arrow::ConstantArray) ? Querious.materialize_if_constant(val_arg, pool) : val_arg.retain
             children << child
           end
-          Columnar::StructArray.new(names, children, len)
+          Arrow::StructArray.new(names, children, len)
         rescue ex
           children.each(&.release)
           raise ex
@@ -1327,22 +1327,22 @@ module Querious
       # ------------------------------------------------------------------
       session.register_udf(DynamicScalarUDF.new(
         "struct_extract",
-        ->(arg_types : Array(Columnar::DataType)) do
+        ->(arg_types : Array(Arrow::DataType)) do
           raise ArgumentError.new("struct_extract expects 2 arguments (struct, field)") unless arg_types.size == 2
           unless arg_types[0].struct?
             raise TypeError.new("struct_extract expects Struct as first argument, got #{arg_types[0]}")
           end
           fields = arg_types[0].struct_fields
-          fields.empty? ? Columnar::DataType.null : fields[0][1]
+          fields.empty? ? Arrow::DataType.null : fields[0][1]
         end,
-        args_return_type_fn: ->(args : Array(LogicalExpr), schema : Columnar::Schema) do
+        args_return_type_fn: ->(args : Array(LogicalExpr), schema : Arrow::Schema) do
           raise ArgumentError.new("struct_extract expects 2 arguments (struct, field)") unless args.size == 2
           struct_dt = args[0].data_type(schema)
           unless struct_dt.struct?
             raise TypeError.new("struct_extract expects Struct as first argument, got #{struct_dt}")
           end
           fields = struct_dt.struct_fields
-          return Columnar::DataType.null if fields.empty?
+          return Arrow::DataType.null if fields.empty?
           field_arg = args[1]
           if field_arg.is_a?(LiteralExpr)
             raw = field_arg.value.value
@@ -1366,22 +1366,22 @@ module Querious
         raise ArgumentError.new("struct_extract expects 2 arguments (struct, field)") unless args.size == 2
         raw_s = args[0]
         sa_owned = false
-        sa : Columnar::StructArray = if raw_s.is_a?(Columnar::ConstantArray)
+        sa : Arrow::StructArray = if raw_s.is_a?(Arrow::ConstantArray)
           sa_owned = true
-          Querious.materialize_if_constant(raw_s, pool).as(Columnar::StructArray)
+          Querious.materialize_if_constant(raw_s, pool).as(Arrow::StructArray)
         else
-          raw_s.as(Columnar::StructArray)
+          raw_s.as(Arrow::StructArray)
         end
         begin
           len = sa.length
           if len == 0
             fields = sa.data_type.struct_fields
-            dt = fields.empty? ? Columnar::DataType.null : fields[0][1]
+            dt = fields.empty? ? Arrow::DataType.null : fields[0][1]
             Querious::ScalarValue.null(dt).to_array(0, pool)
           else
             # Determine target child column from field name or 1-based index
             f_arr, f_idx = unwrap_row(args[1], 0)
-            target_child : Columnar::ColumnArray = if f_arr.is_a?(Columnar::Utf8ViewArray)
+            target_child : Arrow::ColumnArray = if f_arr.is_a?(Arrow::Utf8ViewArray)
               fname = read_string(args[1], 0)
               raise ArgumentError.new("struct_extract field name cannot be NULL") if fname.nil?
               sa.child(fname)
@@ -1411,29 +1411,29 @@ module Querious
       # ------------------------------------------------------------------
       session.register_udf(DynamicScalarUDF.new(
         "map",
-        ->(arg_types : Array(Columnar::DataType)) do
+        ->(arg_types : Array(Arrow::DataType)) do
           if arg_types.empty?
-            Columnar::DataType.map(Columnar::DataType.utf8_view, Columnar::DataType.null)
+            Arrow::DataType.map(Arrow::DataType.utf8_view, Arrow::DataType.null)
           elsif arg_types.size == 2 && arg_types[0].list? && arg_types[1].list?
-            Columnar::DataType.map(arg_types[0].list_element_type, arg_types[1].list_element_type)
+            Arrow::DataType.map(arg_types[0].list_element_type, arg_types[1].list_element_type)
           elsif arg_types.size >= 2 && arg_types.size.even?
             pair_count = arg_types.size // 2
-            k_types = Array(Columnar::DataType).new(pair_count) { |p| arg_types[p * 2] }
-            v_types = Array(Columnar::DataType).new(pair_count) { |p| arg_types[p * 2 + 1] }
-            Columnar::DataType.map(common_element_type(k_types), common_element_type(v_types))
+            k_types = Array(Arrow::DataType).new(pair_count) { |p| arg_types[p * 2] }
+            v_types = Array(Arrow::DataType).new(pair_count) { |p| arg_types[p * 2 + 1] }
+            Arrow::DataType.map(common_element_type(k_types), common_element_type(v_types))
           else
             raise ArgumentError.new("map expects (keys_list, values_list) or an even number of (k, v) arguments")
           end
         end
       ) do |args, pool|
         if args.empty?
-          mb = Columnar::MapArrayBuilder.new(1, pool: pool)
+          mb = Arrow::MapArrayBuilder.new(1, pool: pool)
           begin
             mb.append_map(0)
-            keys = Columnar::Utf8ViewArray.from_values([] of String, pool: pool)
-            vals = Columnar::NullColumnArray.new(0)
+            keys = Arrow::Utf8ViewArray.from_values([] of String, pool: pool)
+            vals = Arrow::NullColumnArray.new(0)
             begin
-              mb.finish(keys, vals, Columnar::DataType.map(Columnar::DataType.utf8_view, Columnar::DataType.null))
+              mb.finish(keys, vals, Arrow::DataType.map(Arrow::DataType.utf8_view, Arrow::DataType.null))
             rescue ex
               keys.release
               vals.release
@@ -1447,8 +1447,8 @@ module Querious
           len = args[0].length
           key_dt = args[0].data_type.list_element_type
           val_dt = args[1].data_type.list_element_type
-          out_dt = Columnar::DataType.map(key_dt, val_dt)
-          mb = Columnar::MapArrayBuilder.new(len, pool: pool)
+          out_dt = Arrow::DataType.map(key_dt, val_dt)
+          mb = Arrow::MapArrayBuilder.new(len, pool: pool)
           k_refs = [] of ArrayRef?
           v_refs = [] of ArrayRef?
           begin
@@ -1493,12 +1493,12 @@ module Querious
         elsif args.size >= 2 && args.size.even?
           pair_count = args.size // 2
           len = args[0].length
-          k_types = Array(Columnar::DataType).new(pair_count) { |p| args[p * 2].data_type }
-          v_types = Array(Columnar::DataType).new(pair_count) { |p| args[p * 2 + 1].data_type }
+          k_types = Array(Arrow::DataType).new(pair_count) { |p| args[p * 2].data_type }
+          v_types = Array(Arrow::DataType).new(pair_count) { |p| args[p * 2 + 1].data_type }
           key_dt = common_element_type(k_types)
           val_dt = common_element_type(v_types)
-          out_dt = Columnar::DataType.map(key_dt, val_dt)
-          mb = Columnar::MapArrayBuilder.new(len, pool: pool)
+          out_dt = Arrow::DataType.map(key_dt, val_dt)
+          mb = Arrow::MapArrayBuilder.new(len, pool: pool)
           k_refs = Array(ArrayRef?).new(len * pair_count)
           v_refs = Array(ArrayRef?).new(len * pair_count)
           begin
@@ -1537,28 +1537,28 @@ module Querious
       # ------------------------------------------------------------------
       session.register_udf(DynamicScalarUDF.new(
         "map_keys",
-        ->(arg_types : Array(Columnar::DataType)) do
+        ->(arg_types : Array(Arrow::DataType)) do
           raise ArgumentError.new("map_keys expects 1 argument") unless arg_types.size == 1
-          Columnar::DataType.list(arg_types[0].map_key_type)
+          Arrow::DataType.list(arg_types[0].map_key_type)
         end
       ) do |args, pool|
         raise ArgumentError.new("map_keys expects 1 argument") unless args.size == 1
         raw = args[0]
         owned = false
-        ma : Columnar::MapArray = if raw.is_a?(Columnar::ConstantArray)
+        ma : Arrow::MapArray = if raw.is_a?(Arrow::ConstantArray)
           owned = true
-          Querious.materialize_if_constant(raw, pool).as(Columnar::MapArray)
+          Querious.materialize_if_constant(raw, pool).as(Arrow::MapArray)
         else
-          raw.as(Columnar::MapArray)
+          raw.as(Arrow::MapArray)
         end
         begin
-          Columnar::ListArray.new(
+          Arrow::ListArray.new(
             ma.offsets.retain,
             ma.keys.retain,
             ma.length,
             ma.validity.try(&.retain),
             ma.offset,
-            Columnar::DataType.list(ma.data_type.map_key_type)
+            Arrow::DataType.list(ma.data_type.map_key_type)
           )
         ensure
           ma.release if owned
@@ -1567,28 +1567,28 @@ module Querious
 
       session.register_udf(DynamicScalarUDF.new(
         "map_values",
-        ->(arg_types : Array(Columnar::DataType)) do
+        ->(arg_types : Array(Arrow::DataType)) do
           raise ArgumentError.new("map_values expects 1 argument") unless arg_types.size == 1
-          Columnar::DataType.list(arg_types[0].map_value_type)
+          Arrow::DataType.list(arg_types[0].map_value_type)
         end
       ) do |args, pool|
         raise ArgumentError.new("map_values expects 1 argument") unless args.size == 1
         raw = args[0]
         owned = false
-        ma : Columnar::MapArray = if raw.is_a?(Columnar::ConstantArray)
+        ma : Arrow::MapArray = if raw.is_a?(Arrow::ConstantArray)
           owned = true
-          Querious.materialize_if_constant(raw, pool).as(Columnar::MapArray)
+          Querious.materialize_if_constant(raw, pool).as(Arrow::MapArray)
         else
-          raw.as(Columnar::MapArray)
+          raw.as(Arrow::MapArray)
         end
         begin
-          Columnar::ListArray.new(
+          Arrow::ListArray.new(
             ma.offsets.retain,
             ma.values.retain,
             ma.length,
             ma.validity.try(&.retain),
             ma.offset,
-            Columnar::DataType.list(ma.data_type.map_value_type)
+            Arrow::DataType.list(ma.data_type.map_value_type)
           )
         ensure
           ma.release if owned
@@ -1597,22 +1597,22 @@ module Querious
 
       session.register_udf(DynamicScalarUDF.new(
         "map_extract",
-        ->(arg_types : Array(Columnar::DataType)) do
+        ->(arg_types : Array(Arrow::DataType)) do
           raise ArgumentError.new("map_extract expects 2 arguments (map, key)") unless arg_types.size == 2
-          Columnar::DataType.list(arg_types[0].map_value_type)
+          Arrow::DataType.list(arg_types[0].map_value_type)
         end
       ) do |args, pool|
         raise ArgumentError.new("map_extract expects 2 arguments (map, key)") unless args.size == 2
         len = args[0].length
         val_dt = args[0].data_type.map_value_type
-        out_dt = Columnar::DataType.list(val_dt)
-        lb = Columnar::ListArrayBuilder.new(len, pool: pool)
+        out_dt = Arrow::DataType.list(val_dt)
+        lb = Arrow::ListArrayBuilder.new(len, pool: pool)
         refs = [] of ArrayRef?
         begin
           len.times do |i|
             ma, m_idx = unwrap_map_row(args[0], i)
             k_arr, k_idx = unwrap_row(args[1], i)
-            if ma.nil? || k_arr.is_a?(Columnar::NullColumnArray) || k_arr.null?(k_idx)
+            if ma.nil? || k_arr.is_a?(Arrow::NullColumnArray) || k_arr.null?(k_idx)
               lb.append_null
               next
             end

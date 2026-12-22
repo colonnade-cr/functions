@@ -188,10 +188,10 @@ module Querious
     end
 
     private def self.ascii_case_transform(
-      arr : Columnar::Utf8ViewArray,
-      pool : Columnar::MemoryPool,
+      arr : Arrow::Utf8ViewArray,
+      pool : Arrow::MemoryPool,
       to_lower : Bool,
-    ) : Columnar::Utf8ViewArray
+    ) : Arrow::Utf8ViewArray
       len = arr.length
       vptr = arr.views_ptr
       valid = arr.validity
@@ -199,7 +199,7 @@ module Querious
       lo_bound = to_lower ? 'A'.ord.to_u8 : 'a'.ord.to_u8
       hi_bound = to_lower ? 'Z'.ord.to_u8 : 'z'.ord.to_u8
 
-      builder = Columnar::Utf8ViewArrayBuilder.new(len, pool: pool)
+      builder = Arrow::Utf8ViewArrayBuilder.new(len, pool: pool)
       begin
         i = 0
         while i < len
@@ -210,7 +210,7 @@ module Querious
             blen = sv.length
             if blen == 0
               builder.append_bytes(Bytes.empty)
-            elsif blen <= Columnar::StringView::INLINE_MAX_LEN
+            elsif blen <= Arrow::StringView::INLINE_MAX_LEN
               if ((sv.prefix | sv.word_a.to_u32! | sv.word_b.to_u32!) & 0x8080_8080_u32) == 0_u32
                 src = (vptr + i).as(Pointer(UInt8)) + 4
                 builder.append_with_bytes(blen) do |dst|
@@ -259,14 +259,14 @@ module Querious
 
     private def self.register_string_functions(session : Session) : Nil
       # lower(s)
-      lower_fn = ->(args : Array(Columnar::ColumnArray), pool : Columnar::MemoryPool) : Columnar::ColumnArray do
+      lower_fn = ->(args : Array(Arrow::ColumnArray), pool : Arrow::MemoryPool) : Arrow::ColumnArray do
         raise ArgumentError.new("lower expects 1 argument") unless args.size == 1
         arg0 = args[0]
-        if arg0.is_a?(Columnar::Utf8ViewArray)
+        if arg0.is_a?(Arrow::Utf8ViewArray)
           return ascii_case_transform(arg0, pool, to_lower: true)
         end
         len = arg0.length
-        builder = Columnar::Utf8ViewArrayBuilder.new(len, pool: pool)
+        builder = Arrow::Utf8ViewArrayBuilder.new(len, pool: pool)
         begin
           len.times do |i|
             if s = read_string(arg0, i)
@@ -281,17 +281,17 @@ module Querious
           raise ex
         end
       end
-      session.register_udf(BlockScalarUDF.new("lower", Columnar::DataType.utf8_view, accepts_constants: true, &lower_fn))
+      session.register_udf(BlockScalarUDF.new("lower", Arrow::DataType.utf8_view, accepts_constants: true, &lower_fn))
 
       # upper(s)
-      upper_fn = ->(args : Array(Columnar::ColumnArray), pool : Columnar::MemoryPool) : Columnar::ColumnArray do
+      upper_fn = ->(args : Array(Arrow::ColumnArray), pool : Arrow::MemoryPool) : Arrow::ColumnArray do
         raise ArgumentError.new("upper expects 1 argument") unless args.size == 1
         arg0 = args[0]
-        if arg0.is_a?(Columnar::Utf8ViewArray)
+        if arg0.is_a?(Arrow::Utf8ViewArray)
           return ascii_case_transform(arg0, pool, to_lower: false)
         end
         len = arg0.length
-        builder = Columnar::Utf8ViewArrayBuilder.new(len, pool: pool)
+        builder = Arrow::Utf8ViewArrayBuilder.new(len, pool: pool)
         begin
           len.times do |i|
             if s = read_string(arg0, i)
@@ -306,15 +306,15 @@ module Querious
           raise ex
         end
       end
-      session.register_udf(BlockScalarUDF.new("upper", Columnar::DataType.utf8_view, accepts_constants: true, &upper_fn))
+      session.register_udf(BlockScalarUDF.new("upper", Arrow::DataType.utf8_view, accepts_constants: true, &upper_fn))
 
       # char_length(s) / character_length(s) / length(s)
-      char_length_fn = ->(args : Array(Columnar::ColumnArray), pool : Columnar::MemoryPool) : Columnar::ColumnArray do
+      char_length_fn = ->(args : Array(Arrow::ColumnArray), pool : Arrow::MemoryPool) : Arrow::ColumnArray do
         raise ArgumentError.new("char_length expects 1 argument") unless args.size == 1
         arg0 = args[0]
         len = arg0.length
-        if arg0.is_a?(Columnar::Utf8ViewArray)
-          out_buf = Columnar::AlignedBuffer.allocate(len.to_i64 * sizeof(Int64), pool: pool, zero: false)
+        if arg0.is_a?(Arrow::Utf8ViewArray)
+          out_buf = Arrow::AlignedBuffer.allocate(len.to_i64 * sizeof(Int64), pool: pool, zero: false)
           begin
             out_ptr = out_buf.as_ptr(Int64)
             vptr = arg0.views_ptr
@@ -327,7 +327,7 @@ module Querious
               else
                 sv = vptr[i]
                 blen = sv.length
-                if blen <= Columnar::StringView::INLINE_MAX_LEN
+                if blen <= Arrow::StringView::INLINE_MAX_LEN
                   if ((sv.prefix | sv.word_a.to_u32! | sv.word_b.to_u32!) & 0x8080_8080_u32) == 0_u32
                     out_ptr[i] = blen.to_i64
                   else
@@ -340,13 +340,13 @@ module Querious
               end
               i += 1
             end
-            return Columnar::Int64Array.new(out_buf, len, valid.try(&.retain))
+            return Arrow::Int64Array.new(out_buf, len, valid.try(&.retain))
           rescue ex
             out_buf.release
             raise ex
           end
         end
-        builder = Columnar::PrimitiveArrayBuilder(Int64).new(len, pool: pool)
+        builder = Arrow::PrimitiveArrayBuilder(Int64).new(len, pool: pool)
         begin
           len.times do |i|
             if s = read_string(arg0, i)
@@ -361,15 +361,15 @@ module Querious
           raise ex
         end
       end
-      session.register_udf(BlockScalarUDF.new("char_length", Columnar::DataType.int64, accepts_constants: true, &char_length_fn))
-      session.register_udf(BlockScalarUDF.new("character_length", Columnar::DataType.int64, accepts_constants: true, &char_length_fn))
-      session.register_udf(BlockScalarUDF.new("length", Columnar::DataType.int64, accepts_constants: true, &char_length_fn))
+      session.register_udf(BlockScalarUDF.new("char_length", Arrow::DataType.int64, accepts_constants: true, &char_length_fn))
+      session.register_udf(BlockScalarUDF.new("character_length", Arrow::DataType.int64, accepts_constants: true, &char_length_fn))
+      session.register_udf(BlockScalarUDF.new("length", Arrow::DataType.int64, accepts_constants: true, &char_length_fn))
 
       # trim(s [, chars]) / btrim(s [, chars])
-      btrim_fn = ->(args : Array(Columnar::ColumnArray), pool : Columnar::MemoryPool) : Columnar::ColumnArray do
+      btrim_fn = ->(args : Array(Arrow::ColumnArray), pool : Arrow::MemoryPool) : Arrow::ColumnArray do
         raise ArgumentError.new("trim expects 1 or 2 arguments") unless args.size == 1 || args.size == 2
         len = args[0].length
-        builder = Columnar::Utf8ViewArrayBuilder.new(len, pool: pool)
+        builder = Arrow::Utf8ViewArrayBuilder.new(len, pool: pool)
         begin
           len.times do |i|
             s = read_string(args[0], i)
@@ -392,14 +392,14 @@ module Querious
           raise ex
         end
       end
-      session.register_udf(BlockScalarUDF.new("trim", Columnar::DataType.utf8_view, &btrim_fn))
-      session.register_udf(BlockScalarUDF.new("btrim", Columnar::DataType.utf8_view, &btrim_fn))
+      session.register_udf(BlockScalarUDF.new("trim", Arrow::DataType.utf8_view, &btrim_fn))
+      session.register_udf(BlockScalarUDF.new("btrim", Arrow::DataType.utf8_view, &btrim_fn))
 
       # ltrim(s [, chars])
-      session.register_udf("ltrim", Columnar::DataType.utf8_view) do |args, pool|
+      session.register_udf("ltrim", Arrow::DataType.utf8_view) do |args, pool|
         raise ArgumentError.new("ltrim expects 1 or 2 arguments") unless args.size == 1 || args.size == 2
         len = args[0].length
-        builder = Columnar::Utf8ViewArrayBuilder.new(len, pool: pool)
+        builder = Arrow::Utf8ViewArrayBuilder.new(len, pool: pool)
         begin
           len.times do |i|
             s = read_string(args[0], i)
@@ -420,10 +420,10 @@ module Querious
       end
 
       # rtrim(s [, chars])
-      session.register_udf("rtrim", Columnar::DataType.utf8_view) do |args, pool|
+      session.register_udf("rtrim", Arrow::DataType.utf8_view) do |args, pool|
         raise ArgumentError.new("rtrim expects 1 or 2 arguments") unless args.size == 1 || args.size == 2
         len = args[0].length
-        builder = Columnar::Utf8ViewArrayBuilder.new(len, pool: pool)
+        builder = Arrow::Utf8ViewArrayBuilder.new(len, pool: pool)
         begin
           len.times do |i|
             s = read_string(args[0], i)
@@ -444,10 +444,10 @@ module Querious
       end
 
       # lpad(s, length [, fill])
-      session.register_udf("lpad", Columnar::DataType.utf8_view) do |args, pool|
+      session.register_udf("lpad", Arrow::DataType.utf8_view) do |args, pool|
         raise ArgumentError.new("lpad expects 2 or 3 arguments (str, length [, fill])") unless args.size == 2 || args.size == 3
         len = args[0].length
-        builder = Columnar::Utf8ViewArrayBuilder.new(len, pool: pool)
+        builder = Arrow::Utf8ViewArrayBuilder.new(len, pool: pool)
         begin
           len.times do |i|
             s = read_string(args[0], i)
@@ -467,10 +467,10 @@ module Querious
       end
 
       # rpad(s, length [, fill])
-      session.register_udf("rpad", Columnar::DataType.utf8_view) do |args, pool|
+      session.register_udf("rpad", Arrow::DataType.utf8_view) do |args, pool|
         raise ArgumentError.new("rpad expects 2 or 3 arguments (str, length [, fill])") unless args.size == 2 || args.size == 3
         len = args[0].length
-        builder = Columnar::Utf8ViewArrayBuilder.new(len, pool: pool)
+        builder = Arrow::Utf8ViewArrayBuilder.new(len, pool: pool)
         begin
           len.times do |i|
             s = read_string(args[0], i)
@@ -490,10 +490,10 @@ module Querious
       end
 
       # left(s, n)
-      session.register_udf("left", Columnar::DataType.utf8_view) do |args, pool|
+      session.register_udf("left", Arrow::DataType.utf8_view) do |args, pool|
         raise ArgumentError.new("left expects 2 arguments (str, n)") unless args.size == 2
         len = args[0].length
-        builder = Columnar::Utf8ViewArrayBuilder.new(len, pool: pool)
+        builder = Arrow::Utf8ViewArrayBuilder.new(len, pool: pool)
         begin
           len.times do |i|
             s = read_string(args[0], i)
@@ -514,10 +514,10 @@ module Querious
       end
 
       # right(s, n)
-      session.register_udf("right", Columnar::DataType.utf8_view) do |args, pool|
+      session.register_udf("right", Arrow::DataType.utf8_view) do |args, pool|
         raise ArgumentError.new("right expects 2 arguments (str, n)") unless args.size == 2
         len = args[0].length
-        builder = Columnar::Utf8ViewArrayBuilder.new(len, pool: pool)
+        builder = Arrow::Utf8ViewArrayBuilder.new(len, pool: pool)
         begin
           len.times do |i|
             s = read_string(args[0], i)
@@ -538,10 +538,10 @@ module Querious
       end
 
       # repeat(s, n)
-      session.register_udf("repeat", Columnar::DataType.utf8_view) do |args, pool|
+      session.register_udf("repeat", Arrow::DataType.utf8_view) do |args, pool|
         raise ArgumentError.new("repeat expects 2 arguments (str, count)") unless args.size == 2
         len = args[0].length
-        builder = Columnar::Utf8ViewArrayBuilder.new(len, pool: pool)
+        builder = Arrow::Utf8ViewArrayBuilder.new(len, pool: pool)
         begin
           len.times do |i|
             s = read_string(args[0], i)
@@ -562,10 +562,10 @@ module Querious
       end
 
       # reverse(s)
-      session.register_udf("reverse", Columnar::DataType.utf8_view) do |args, pool|
+      session.register_udf("reverse", Arrow::DataType.utf8_view) do |args, pool|
         raise ArgumentError.new("reverse expects 1 argument") unless args.size == 1
         len = args[0].length
-        builder = Columnar::Utf8ViewArrayBuilder.new(len, pool: pool)
+        builder = Arrow::Utf8ViewArrayBuilder.new(len, pool: pool)
         begin
           len.times do |i|
             if s = read_string(args[0], i)
@@ -582,10 +582,10 @@ module Querious
       end
 
       # replace(s, from, to)
-      session.register_udf("replace", Columnar::DataType.utf8_view) do |args, pool|
+      session.register_udf("replace", Arrow::DataType.utf8_view) do |args, pool|
         raise ArgumentError.new("replace expects 3 arguments (str, from, to)") unless args.size == 3
         len = args[0].length
-        builder = Columnar::Utf8ViewArrayBuilder.new(len, pool: pool)
+        builder = Arrow::Utf8ViewArrayBuilder.new(len, pool: pool)
         begin
           len.times do |i|
             s = read_string(args[0], i)
@@ -607,10 +607,10 @@ module Querious
       end
 
       # translate(s, from, to)
-      session.register_udf("translate", Columnar::DataType.utf8_view) do |args, pool|
+      session.register_udf("translate", Arrow::DataType.utf8_view) do |args, pool|
         raise ArgumentError.new("translate expects 3 arguments (str, from, to)") unless args.size == 3
         len = args[0].length
-        builder = Columnar::Utf8ViewArrayBuilder.new(len, pool: pool)
+        builder = Arrow::Utf8ViewArrayBuilder.new(len, pool: pool)
         begin
           len.times do |i|
             s = read_string(args[0], i)
@@ -630,10 +630,10 @@ module Querious
       end
 
       # strpos(s, sub) / instr(s, sub) / position(s, sub) -> 1-based char index or 0
-      strpos_fn = ->(args : Array(Columnar::ColumnArray), pool : Columnar::MemoryPool) : Columnar::ColumnArray do
+      strpos_fn = ->(args : Array(Arrow::ColumnArray), pool : Arrow::MemoryPool) : Arrow::ColumnArray do
         raise ArgumentError.new("strpos expects 2 arguments (str, substr)") unless args.size == 2
         len = args[0].length
-        builder = Columnar::PrimitiveArrayBuilder(Int64).new(len, pool: pool)
+        builder = Arrow::PrimitiveArrayBuilder(Int64).new(len, pool: pool)
         begin
           len.times do |i|
             s = read_string(args[0], i)
@@ -654,15 +654,15 @@ module Querious
           raise ex
         end
       end
-      session.register_udf(BlockScalarUDF.new("strpos", Columnar::DataType.int64, &strpos_fn))
-      session.register_udf(BlockScalarUDF.new("instr", Columnar::DataType.int64, &strpos_fn))
-      session.register_udf(BlockScalarUDF.new("position", Columnar::DataType.int64, &strpos_fn))
+      session.register_udf(BlockScalarUDF.new("strpos", Arrow::DataType.int64, &strpos_fn))
+      session.register_udf(BlockScalarUDF.new("instr", Arrow::DataType.int64, &strpos_fn))
+      session.register_udf(BlockScalarUDF.new("position", Arrow::DataType.int64, &strpos_fn))
 
       # starts_with(s, prefix) -> Boolean
-      session.register_udf("starts_with", Columnar::DataType.boolean) do |args, pool|
+      session.register_udf("starts_with", Arrow::DataType.boolean) do |args, pool|
         raise ArgumentError.new("starts_with expects 2 arguments (str, prefix)") unless args.size == 2
         len = args[0].length
-        builder = Columnar::BooleanArrayBuilder.new(len, pool: pool)
+        builder = Arrow::BooleanArrayBuilder.new(len, pool: pool)
         begin
           len.times do |i|
             s = read_string(args[0], i)
@@ -681,10 +681,10 @@ module Querious
       end
 
       # ends_with(s, suffix) -> Boolean
-      session.register_udf("ends_with", Columnar::DataType.boolean) do |args, pool|
+      session.register_udf("ends_with", Arrow::DataType.boolean) do |args, pool|
         raise ArgumentError.new("ends_with expects 2 arguments (str, suffix)") unless args.size == 2
         len = args[0].length
-        builder = Columnar::BooleanArrayBuilder.new(len, pool: pool)
+        builder = Arrow::BooleanArrayBuilder.new(len, pool: pool)
         begin
           len.times do |i|
             s = read_string(args[0], i)
@@ -703,10 +703,10 @@ module Querious
       end
 
       # contains(s, sub) -> Boolean
-      session.register_udf("contains", Columnar::DataType.boolean) do |args, pool|
+      session.register_udf("contains", Arrow::DataType.boolean) do |args, pool|
         raise ArgumentError.new("contains expects 2 arguments (str, substr)") unless args.size == 2
         len = args[0].length
-        builder = Columnar::BooleanArrayBuilder.new(len, pool: pool)
+        builder = Arrow::BooleanArrayBuilder.new(len, pool: pool)
         begin
           len.times do |i|
             s = read_string(args[0], i)
@@ -725,10 +725,10 @@ module Querious
       end
 
       # ascii(s) -> Int64 (Unicode code point of first character, or 0 for empty string)
-      session.register_udf("ascii", Columnar::DataType.int64) do |args, pool|
+      session.register_udf("ascii", Arrow::DataType.int64) do |args, pool|
         raise ArgumentError.new("ascii expects 1 argument") unless args.size == 1
         len = args[0].length
-        builder = Columnar::PrimitiveArrayBuilder(Int64).new(len, pool: pool)
+        builder = Arrow::PrimitiveArrayBuilder(Int64).new(len, pool: pool)
         begin
           len.times do |i|
             if s = read_string(args[0], i)
@@ -745,10 +745,10 @@ module Querious
       end
 
       # chr(codepoint) -> Utf8View
-      session.register_udf("chr", Columnar::DataType.utf8_view) do |args, pool|
+      session.register_udf("chr", Arrow::DataType.utf8_view) do |args, pool|
         raise ArgumentError.new("chr expects 1 argument") unless args.size == 1
         len = args[0].length
-        builder = Columnar::Utf8ViewArrayBuilder.new(len, pool: pool)
+        builder = Arrow::Utf8ViewArrayBuilder.new(len, pool: pool)
         begin
           len.times do |i|
             if cp = read_int64(args[0], i)
@@ -768,10 +768,10 @@ module Querious
       end
 
       # initcap(s) -> Utf8View
-      session.register_udf("initcap", Columnar::DataType.utf8_view) do |args, pool|
+      session.register_udf("initcap", Arrow::DataType.utf8_view) do |args, pool|
         raise ArgumentError.new("initcap expects 1 argument") unless args.size == 1
         len = args[0].length
-        builder = Columnar::Utf8ViewArrayBuilder.new(len, pool: pool)
+        builder = Arrow::Utf8ViewArrayBuilder.new(len, pool: pool)
         begin
           len.times do |i|
             if s = read_string(args[0], i)
@@ -788,10 +788,10 @@ module Querious
       end
 
       # octet_length(s_or_bin) -> Int64
-      session.register_udf("octet_length", Columnar::DataType.int64) do |args, pool|
+      session.register_udf("octet_length", Arrow::DataType.int64) do |args, pool|
         raise ArgumentError.new("octet_length expects 1 argument") unless args.size == 1
         len = args[0].length
-        builder = Columnar::PrimitiveArrayBuilder(Int64).new(len, pool: pool)
+        builder = Arrow::PrimitiveArrayBuilder(Int64).new(len, pool: pool)
         begin
           len.times do |i|
             if b = read_bytes(args[0], i)
@@ -808,10 +808,10 @@ module Querious
       end
 
       # bit_length(s_or_bin) -> Int64
-      session.register_udf("bit_length", Columnar::DataType.int64) do |args, pool|
+      session.register_udf("bit_length", Arrow::DataType.int64) do |args, pool|
         raise ArgumentError.new("bit_length expects 1 argument") unless args.size == 1
         len = args[0].length
-        builder = Columnar::PrimitiveArrayBuilder(Int64).new(len, pool: pool)
+        builder = Arrow::PrimitiveArrayBuilder(Int64).new(len, pool: pool)
         begin
           len.times do |i|
             if b = read_bytes(args[0], i)
@@ -828,10 +828,10 @@ module Querious
       end
 
       # substr(s, start [, len]) / substring(s, start [, len])
-      substr_fn = ->(args : Array(Columnar::ColumnArray), pool : Columnar::MemoryPool) : Columnar::ColumnArray do
+      substr_fn = ->(args : Array(Arrow::ColumnArray), pool : Arrow::MemoryPool) : Arrow::ColumnArray do
         raise ArgumentError.new("substr expects 2 or 3 arguments") unless args.size == 2 || args.size == 3
         len = args[0].length
-        builder = Columnar::Utf8ViewArrayBuilder.new(len, pool: pool)
+        builder = Arrow::Utf8ViewArrayBuilder.new(len, pool: pool)
         begin
           len.times do |i|
             s = read_string(args[0], i)
@@ -875,14 +875,14 @@ module Querious
           raise ex
         end
       end
-      session.register_udf(BlockScalarUDF.new("substr", Columnar::DataType.utf8_view, &substr_fn))
-      session.register_udf(BlockScalarUDF.new("substring", Columnar::DataType.utf8_view, &substr_fn))
+      session.register_udf(BlockScalarUDF.new("substr", Arrow::DataType.utf8_view, &substr_fn))
+      session.register_udf(BlockScalarUDF.new("substring", Arrow::DataType.utf8_view, &substr_fn))
 
       # split_part(s, delim, idx)
-      session.register_udf("split_part", Columnar::DataType.utf8_view) do |args, pool|
+      session.register_udf("split_part", Arrow::DataType.utf8_view) do |args, pool|
         raise ArgumentError.new("split_part expects 3 arguments (str, delim, idx)") unless args.size == 3
         len = args[0].length
-        builder = Columnar::Utf8ViewArrayBuilder.new(len, pool: pool)
+        builder = Arrow::Utf8ViewArrayBuilder.new(len, pool: pool)
         begin
           len.times do |i|
             s = read_string(args[0], i)
@@ -912,28 +912,28 @@ module Querious
       end
 
       # concat(a, b, ...)
-      concat_fn = ->(args : Array(Columnar::ColumnArray), pool : Columnar::MemoryPool) : Columnar::ColumnArray do
+      concat_fn = ->(args : Array(Arrow::ColumnArray), pool : Arrow::MemoryPool) : Arrow::ColumnArray do
         raise ArgumentError.new("concat expects at least 1 argument") if args.empty?
         len = args[0].length
         nargs = args.size
 
         # Zero-GC fast path when all arguments are Utf8ViewArray / ConstantArray(Utf8ViewArray) / NullColumnArray
         all_utf8 = true
-        utf8_arrs = Array(Columnar::Utf8ViewArray?).new(nargs)
+        utf8_arrs = Array(Arrow::Utf8ViewArray?).new(nargs)
         is_const = Array(Bool).new(nargs)
         any_null = false
         args.each do |a|
           cur = a
           const_flag = false
-          while cur.is_a?(Columnar::ConstantArray)
+          while cur.is_a?(Arrow::ConstantArray)
             cur = cur.value
             const_flag = true
           end
-          if cur.is_a?(Columnar::NullColumnArray)
+          if cur.is_a?(Arrow::NullColumnArray)
             utf8_arrs << nil
             is_const << true
             any_null = true
-          elsif cur.is_a?(Columnar::Utf8ViewArray)
+          elsif cur.is_a?(Arrow::Utf8ViewArray)
             utf8_arrs << cur
             is_const << const_flag
             any_null = true if cur.null_count > 0
@@ -943,7 +943,7 @@ module Querious
           end
         end
 
-        builder = Columnar::Utf8ViewArrayBuilder.new(len, pool: pool)
+        builder = Arrow::Utf8ViewArrayBuilder.new(len, pool: pool)
         begin
           if all_utf8
             u_ptr = utf8_arrs.to_unsafe
@@ -961,9 +961,9 @@ module Querious
                 b2 = a2.raw_bytes(i)
                 tot = b0.size + sep_len + b2.size
                 builder.append_with_bytes(tot) do |dst|
-                  Columnar::AlignedLibC.memcpy(dst.as(Void*), b0.to_unsafe.as(Void*), b0.size.to_u64) if b0.size > 0
-                  Columnar::AlignedLibC.memcpy((dst + b0.size).as(Void*), sep_ptr.as(Void*), sep_len.to_u64) if sep_len > 0
-                  Columnar::AlignedLibC.memcpy((dst + b0.size + sep_len).as(Void*), b2.to_unsafe.as(Void*), b2.size.to_u64) if b2.size > 0
+                  Arrow::AlignedLibC.memcpy(dst.as(Void*), b0.to_unsafe.as(Void*), b0.size.to_u64) if b0.size > 0
+                  Arrow::AlignedLibC.memcpy((dst + b0.size).as(Void*), sep_ptr.as(Void*), sep_len.to_u64) if sep_len > 0
+                  Arrow::AlignedLibC.memcpy((dst + b0.size + sep_len).as(Void*), b2.to_unsafe.as(Void*), b2.size.to_u64) if b2.size > 0
                 end
                 i += 1
               end
@@ -990,7 +990,7 @@ module Querious
                       unless any_null && ua.null?(row)
                         raw = ua.raw_bytes(row)
                         if raw.size > 0
-                          Columnar::AlignedLibC.memcpy((dst + off).as(Void*), raw.to_unsafe.as(Void*), raw.size.to_u64)
+                          Arrow::AlignedLibC.memcpy((dst + off).as(Void*), raw.to_unsafe.as(Void*), raw.size.to_u64)
                           off += raw.size
                         end
                       end
@@ -1019,13 +1019,13 @@ module Querious
           raise ex
         end
       end
-      session.register_udf(BlockScalarUDF.new("concat", Columnar::DataType.utf8_view, nullable: false, accepts_constants: true, &concat_fn))
+      session.register_udf(BlockScalarUDF.new("concat", Arrow::DataType.utf8_view, nullable: false, accepts_constants: true, &concat_fn))
 
       # concat_ws(sep, a, b, ...)
-      session.register_udf("concat_ws", Columnar::DataType.utf8_view) do |args, pool|
+      session.register_udf("concat_ws", Arrow::DataType.utf8_view) do |args, pool|
         raise ArgumentError.new("concat_ws expects at least 2 arguments (separator, val1, ...)") if args.size < 2
         len = args[0].length
-        builder = Columnar::Utf8ViewArrayBuilder.new(len, pool: pool)
+        builder = Arrow::Utf8ViewArrayBuilder.new(len, pool: pool)
         begin
           len.times do |i|
             sep = read_string(args[0], i)
@@ -1053,10 +1053,10 @@ module Querious
       end
 
       # overlay(str, placing, from [, count])
-      session.register_udf("overlay", Columnar::DataType.utf8_view) do |args, pool|
+      session.register_udf("overlay", Arrow::DataType.utf8_view) do |args, pool|
         raise ArgumentError.new("overlay expects 3 or 4 arguments (str, placing, from [, count])") unless args.size == 3 || args.size == 4
         len = args[0].length
-        builder = Columnar::Utf8ViewArrayBuilder.new(len, pool: pool)
+        builder = Arrow::Utf8ViewArrayBuilder.new(len, pool: pool)
         begin
           len.times do |i|
             s = read_string(args[0], i)
@@ -1085,10 +1085,10 @@ module Querious
       end
 
       # encode(data, encoding) -> Utf8View ('hex', 'base64', 'base64pad')
-      session.register_udf("encode", Columnar::DataType.utf8_view) do |args, pool|
+      session.register_udf("encode", Arrow::DataType.utf8_view) do |args, pool|
         raise ArgumentError.new("encode expects 2 arguments (data, encoding)") unless args.size == 2
         len = args[0].length
-        builder = Columnar::Utf8ViewArrayBuilder.new(len, pool: pool)
+        builder = Arrow::Utf8ViewArrayBuilder.new(len, pool: pool)
         begin
           len.times do |i|
             data = read_bytes(args[0], i)
@@ -1114,10 +1114,10 @@ module Querious
       end
 
       # decode(str, encoding) -> BinaryView ('hex', 'base64', 'base64pad')
-      session.register_udf("decode", Columnar::DataType.binary_view) do |args, pool|
+      session.register_udf("decode", Arrow::DataType.binary_view) do |args, pool|
         raise ArgumentError.new("decode expects 2 arguments (str, encoding)") unless args.size == 2
         len = args[0].length
-        builder = Columnar::BinaryViewArrayBuilder.new(len, pool: pool)
+        builder = Arrow::BinaryViewArrayBuilder.new(len, pool: pool)
         begin
           len.times do |i|
             s = read_string(args[0], i)
@@ -1143,10 +1143,10 @@ module Querious
       end
 
       # to_hex(int) -> Utf8View (lowercase hexadecimal)
-      session.register_udf("to_hex", Columnar::DataType.utf8_view) do |args, pool|
+      session.register_udf("to_hex", Arrow::DataType.utf8_view) do |args, pool|
         raise ArgumentError.new("to_hex expects 1 argument") unless args.size == 1
         len = args[0].length
-        builder = Columnar::Utf8ViewArrayBuilder.new(len, pool: pool)
+        builder = Arrow::Utf8ViewArrayBuilder.new(len, pool: pool)
         begin
           len.times do |i|
             if v = read_int64(args[0], i)
@@ -1163,10 +1163,10 @@ module Querious
       end
 
       # levenshtein(s1, s2) -> Int64
-      session.register_udf("levenshtein", Columnar::DataType.int64) do |args, pool|
+      session.register_udf("levenshtein", Arrow::DataType.int64) do |args, pool|
         raise ArgumentError.new("levenshtein expects 2 arguments (s1, s2)") unless args.size == 2
         len = args[0].length
-        builder = Columnar::PrimitiveArrayBuilder(Int64).new(len, pool: pool)
+        builder = Arrow::PrimitiveArrayBuilder(Int64).new(len, pool: pool)
         begin
           len.times do |i|
             a = read_string(args[0], i)
@@ -1185,10 +1185,10 @@ module Querious
       end
 
       # substr_index(str, delim, count) -> Utf8View
-      session.register_udf("substr_index", Columnar::DataType.utf8_view) do |args, pool|
+      session.register_udf("substr_index", Arrow::DataType.utf8_view) do |args, pool|
         raise ArgumentError.new("substr_index expects 3 arguments (str, delim, count)") unless args.size == 3
         len = args[0].length
-        builder = Columnar::Utf8ViewArrayBuilder.new(len, pool: pool)
+        builder = Arrow::Utf8ViewArrayBuilder.new(len, pool: pool)
         begin
           len.times do |i|
             s = read_string(args[0], i)
@@ -1208,10 +1208,10 @@ module Querious
       end
 
       # find_in_set(str, strlist) -> Int64 (1-based index in comma-separated list, or 0)
-      session.register_udf("find_in_set", Columnar::DataType.int64) do |args, pool|
+      session.register_udf("find_in_set", Arrow::DataType.int64) do |args, pool|
         raise ArgumentError.new("find_in_set expects 2 arguments (str, strlist)") unless args.size == 2
         len = args[0].length
-        builder = Columnar::PrimitiveArrayBuilder(Int64).new(len, pool: pool)
+        builder = Arrow::PrimitiveArrayBuilder(Int64).new(len, pool: pool)
         begin
           len.times do |i|
             needle = read_string(args[0], i)
@@ -1242,10 +1242,10 @@ module Querious
       # NOTE: Kept returning Boolean for 100% backward compatibility with Querious specs
       # and sequins-core (`SeQL` `matches` operator). Use `regexp_like` for explicit
       # DataFusion boolean matching and `regexp_extract` / `regexp_substr` for capture extraction.
-      regexp_bool_fn = ->(args : Array(Columnar::ColumnArray), pool : Columnar::MemoryPool) : Columnar::ColumnArray do
+      regexp_bool_fn = ->(args : Array(Arrow::ColumnArray), pool : Arrow::MemoryPool) : Arrow::ColumnArray do
         raise ArgumentError.new("regexp_like/regexp_match expects 2 or 3 arguments (str, pattern [, flags])") unless args.size == 2 || args.size == 3
         len = args[0].length
-        builder = Columnar::BooleanArrayBuilder.new(len, pool: pool)
+        builder = Arrow::BooleanArrayBuilder.new(len, pool: pool)
         last_pat : String? = nil
         last_flags : String? = nil
         cached_re : Regex? = nil
@@ -1272,14 +1272,14 @@ module Querious
           raise ex
         end
       end
-      session.register_udf(BlockScalarUDF.new("regexp_match", Columnar::DataType.boolean, &regexp_bool_fn))
-      session.register_udf(BlockScalarUDF.new("regexp_like", Columnar::DataType.boolean, &regexp_bool_fn))
+      session.register_udf(BlockScalarUDF.new("regexp_match", Arrow::DataType.boolean, &regexp_bool_fn))
+      session.register_udf(BlockScalarUDF.new("regexp_like", Arrow::DataType.boolean, &regexp_bool_fn))
 
       # regexp_extract(str, pattern [, group]) / regexp_substr(str, pattern [, group]) -> Utf8View
-      regexp_extract_fn = ->(args : Array(Columnar::ColumnArray), pool : Columnar::MemoryPool) : Columnar::ColumnArray do
+      regexp_extract_fn = ->(args : Array(Arrow::ColumnArray), pool : Arrow::MemoryPool) : Arrow::ColumnArray do
         raise ArgumentError.new("regexp_extract expects 2 or 3 arguments (str, pattern [, group])") unless args.size == 2 || args.size == 3
         len = args[0].length
-        builder = Columnar::Utf8ViewArrayBuilder.new(len, pool: pool)
+        builder = Arrow::Utf8ViewArrayBuilder.new(len, pool: pool)
         last_pat : String? = nil
         cached_re : Regex? = nil
 
@@ -1313,16 +1313,16 @@ module Querious
           raise ex
         end
       end
-      session.register_udf(BlockScalarUDF.new("regexp_extract", Columnar::DataType.utf8_view, &regexp_extract_fn))
-      session.register_udf(BlockScalarUDF.new("regexp_substr", Columnar::DataType.utf8_view, &regexp_extract_fn))
+      session.register_udf(BlockScalarUDF.new("regexp_extract", Arrow::DataType.utf8_view, &regexp_extract_fn))
+      session.register_udf(BlockScalarUDF.new("regexp_substr", Arrow::DataType.utf8_view, &regexp_extract_fn))
 
       # regexp_count(str, pattern [, start [, flags]]) -> Int64
-      session.register_udf("regexp_count", Columnar::DataType.int64) do |args, pool|
+      session.register_udf("regexp_count", Arrow::DataType.int64) do |args, pool|
         unless args.size >= 2 && args.size <= 4
           raise ArgumentError.new("regexp_count expects 2 to 4 arguments (str, pattern [, start [, flags]])")
         end
         len = args[0].length
-        builder = Columnar::PrimitiveArrayBuilder(Int64).new(len, pool: pool)
+        builder = Arrow::PrimitiveArrayBuilder(Int64).new(len, pool: pool)
         last_pat : String? = nil
         last_flags : String? = nil
         cached_re : Regex? = nil
@@ -1361,12 +1361,12 @@ module Querious
       end
 
       # regexp_replace(str, pattern, repl [, flags]) -> Utf8View
-      session.register_udf("regexp_replace", Columnar::DataType.utf8_view) do |args, pool|
+      session.register_udf("regexp_replace", Arrow::DataType.utf8_view) do |args, pool|
         unless args.size == 3 || args.size == 4
           raise ArgumentError.new("regexp_replace expects 3 or 4 arguments (str, pattern, repl [, flags])")
         end
         len = args[0].length
-        builder = Columnar::Utf8ViewArrayBuilder.new(len, pool: pool)
+        builder = Arrow::Utf8ViewArrayBuilder.new(len, pool: pool)
         last_pat : String? = nil
         last_flags : String? = nil
         cached_re : Regex? = nil
@@ -1402,13 +1402,13 @@ module Querious
       end
 
       # string_to_array(str, delim [, null_str]) -> List<Utf8View>
-      session.register_udf("string_to_array", Columnar::DataType.list(Columnar::DataType.utf8_view)) do |args, pool|
+      session.register_udf("string_to_array", Arrow::DataType.list(Arrow::DataType.utf8_view)) do |args, pool|
         unless args.size == 2 || args.size == 3
           raise ArgumentError.new("string_to_array expects 2 or 3 arguments (str, delim [, null_str])")
         end
         len = args[0].length
-        list_builder = Columnar::ListArrayBuilder.new(len, pool: pool)
-        val_builder = Columnar::Utf8ViewArrayBuilder.new(len * 2, pool: pool)
+        list_builder = Arrow::ListArrayBuilder.new(len, pool: pool)
+        val_builder = Arrow::Utf8ViewArrayBuilder.new(len * 2, pool: pool)
         begin
           len.times do |i|
             s = read_string(args[0], i)
@@ -1454,7 +1454,7 @@ module Querious
           end
           values = val_builder.finish
           begin
-            list_builder.finish(values, Columnar::DataType.list(Columnar::DataType.utf8_view))
+            list_builder.finish(values, Arrow::DataType.list(Arrow::DataType.utf8_view))
           rescue ex
             values.release
             raise ex

@@ -5,7 +5,7 @@ authors:
   - Stephen Belanger
 
 description: |
-  Vectorized SQL scalar function pack (JSON, strings, date/time, math, SHA256, XXH64)
+  Vectorized SQL scalar function pack (JSON, Variant, strings, date/time, math, SHA256, XXH64)
   and streaming approximate sketches (HyperLogLog, TDigest) for Querious.
 
 crystal: '>= 1.22.0'
@@ -15,6 +15,6 @@ dependencies:
   querious-engine:
     github: querious-cr/engine
     branch: main
-  querious-variant:
-    github: querious-cr/variant
+  arrow-variant:
+    github: arrow-cr/arrow-variant
     branch: main

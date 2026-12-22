@@ -7,11 +7,11 @@ module Querious
     # ------------------------------------------------------------------
 
     private def self.abs_signed_primitive(
-      arr : Columnar::PrimitiveArray(T),
-      pool : Columnar::MemoryPool,
-    ) : Columnar::PrimitiveArray(T) forall T
+      arr : Arrow::PrimitiveArray(T),
+      pool : Arrow::MemoryPool,
+    ) : Arrow::PrimitiveArray(T) forall T
       len = arr.length
-      out_buf = Columnar::AlignedBuffer.allocate(len.to_i64 * sizeof(T), pool: pool, zero: false)
+      out_buf = Arrow::AlignedBuffer.allocate(len.to_i64 * sizeof(T), pool: pool, zero: false)
       out_ptr = out_buf.as_ptr(T)
       src_ptr = arr.values_ptr
       valid = arr.validity
@@ -38,7 +38,7 @@ module Querious
             out_ptr[i] = v < 0 ? -v : v
           end
         end
-        Columnar::PrimitiveArray(T).new(out_buf, len, valid.try(&.retain), arr.data_type)
+        Arrow::PrimitiveArray(T).new(out_buf, len, valid.try(&.retain), arr.data_type)
       rescue ex
         out_buf.release
         raise ex
@@ -46,11 +46,11 @@ module Querious
     end
 
     private def self.abs_float_primitive(
-      arr : Columnar::PrimitiveArray(T),
-      pool : Columnar::MemoryPool,
-    ) : Columnar::PrimitiveArray(T) forall T
+      arr : Arrow::PrimitiveArray(T),
+      pool : Arrow::MemoryPool,
+    ) : Arrow::PrimitiveArray(T) forall T
       len = arr.length
-      out_buf = Columnar::AlignedBuffer.allocate(len.to_i64 * sizeof(T), pool: pool, zero: false)
+      out_buf = Arrow::AlignedBuffer.allocate(len.to_i64 * sizeof(T), pool: pool, zero: false)
       out_ptr = out_buf.as_ptr(T)
       src_ptr = arr.values_ptr
       valid = arr.validity
@@ -65,7 +65,7 @@ module Querious
             out_ptr[i] = src_ptr[i].abs
           end
         end
-        Columnar::PrimitiveArray(T).new(out_buf, len, valid.try(&.retain), arr.data_type)
+        Arrow::PrimitiveArray(T).new(out_buf, len, valid.try(&.retain), arr.data_type)
       rescue ex
         out_buf.release
         raise ex
@@ -73,19 +73,19 @@ module Querious
     end
 
     private def self.abs_unsigned_primitive(
-      arr : Columnar::PrimitiveArray(T),
-      pool : Columnar::MemoryPool,
-    ) : Columnar::PrimitiveArray(T) forall T
+      arr : Arrow::PrimitiveArray(T),
+      pool : Arrow::MemoryPool,
+    ) : Arrow::PrimitiveArray(T) forall T
       len = arr.length
-      out_buf = Columnar::AlignedBuffer.allocate(len.to_i64 * sizeof(T), pool: pool, zero: false)
+      out_buf = Arrow::AlignedBuffer.allocate(len.to_i64 * sizeof(T), pool: pool, zero: false)
       if len > 0
-        Columnar::AlignedLibC.memcpy(
+        Arrow::AlignedLibC.memcpy(
           out_buf.data_ptr.as(Void*),
           arr.values_ptr.as(Void*),
           (len.to_i64 * sizeof(T)).to_u64
         )
       end
-      Columnar::PrimitiveArray(T).new(out_buf, len, arr.validity.try(&.retain), arr.data_type)
+      Arrow::PrimitiveArray(T).new(out_buf, len, arr.validity.try(&.retain), arr.data_type)
     end
 
     private def self.register_unary_f64_math(
@@ -93,10 +93,10 @@ module Querious
       name : String,
       &op : Float64 -> Float64
     ) : Nil
-      session.register_udf(name, Columnar::DataType.float64) do |args, pool|
+      session.register_udf(name, Arrow::DataType.float64) do |args, pool|
         raise ArgumentError.new("#{name} expects 1 argument") unless args.size == 1
         len = args[0].length
-        builder = Columnar::PrimitiveArrayBuilder(Float64).new(len, pool: pool)
+        builder = Arrow::PrimitiveArrayBuilder(Float64).new(len, pool: pool)
         begin
           len.times do |i|
             if v = read_float64(args[0], i)
@@ -153,31 +153,31 @@ module Querious
       # abs(x): unwraps ConstantArray, supports signed/unsigned ints & floats, guards Int::MIN safely
       abs_udf = DynamicScalarUDF.new(
         "abs",
-        ->(arg_types : Array(Columnar::DataType)) do
-          arg_types.empty? ? Columnar::DataType.float64 : arg_types[0]
+        ->(arg_types : Array(Arrow::DataType)) do
+          arg_types.empty? ? Arrow::DataType.float64 : arg_types[0]
         end
       ) do |args, pool|
         raise ArgumentError.new("abs expects 1 argument") unless args.size == 1
         raw = args[0]
-        arr : Columnar::ColumnArray = raw
+        arr : Arrow::ColumnArray = raw
         owned_mat = false
-        if raw.is_a?(Columnar::ConstantArray)
+        if raw.is_a?(Arrow::ConstantArray)
           arr = Querious.materialize_if_constant(raw, pool)
           owned_mat = true
         end
         begin
           case arr
-          when Columnar::Int64Array      then abs_signed_primitive(arr, pool)
-          when Columnar::Int32Array      then abs_signed_primitive(arr, pool)
-          when Columnar::Int16Array      then abs_signed_primitive(arr, pool)
-          when Columnar::Int8Array       then abs_signed_primitive(arr, pool)
-          when Columnar::UInt64Array     then abs_unsigned_primitive(arr, pool)
-          when Columnar::UInt32Array     then abs_unsigned_primitive(arr, pool)
-          when Columnar::UInt16Array     then abs_unsigned_primitive(arr, pool)
-          when Columnar::UInt8Array      then abs_unsigned_primitive(arr, pool)
-          when Columnar::Float64Array    then abs_float_primitive(arr, pool)
-          when Columnar::Float32Array    then abs_float_primitive(arr, pool)
-          when Columnar::NullColumnArray then Columnar::NullColumnArray.new(arr.length)
+          when Arrow::Int64Array      then abs_signed_primitive(arr, pool)
+          when Arrow::Int32Array      then abs_signed_primitive(arr, pool)
+          when Arrow::Int16Array      then abs_signed_primitive(arr, pool)
+          when Arrow::Int8Array       then abs_signed_primitive(arr, pool)
+          when Arrow::UInt64Array     then abs_unsigned_primitive(arr, pool)
+          when Arrow::UInt32Array     then abs_unsigned_primitive(arr, pool)
+          when Arrow::UInt16Array     then abs_unsigned_primitive(arr, pool)
+          when Arrow::UInt8Array      then abs_unsigned_primitive(arr, pool)
+          when Arrow::Float64Array    then abs_float_primitive(arr, pool)
+          when Arrow::Float32Array    then abs_float_primitive(arr, pool)
+          when Arrow::NullColumnArray then Arrow::NullColumnArray.new(arr.length)
           else
             raise TypeError.new("abs not supported for #{arr.data_type}")
           end
@@ -188,10 +188,10 @@ module Querious
       session.register_udf(abs_udf)
 
       # round(x [, digits])
-      session.register_udf("round", Columnar::DataType.float64) do |args, pool|
+      session.register_udf("round", Arrow::DataType.float64) do |args, pool|
         raise ArgumentError.new("round expects 1 or 2 arguments") unless args.size == 1 || args.size == 2
         len = args[0].length
-        builder = Columnar::PrimitiveArrayBuilder(Float64).new(len, pool: pool)
+        builder = Arrow::PrimitiveArrayBuilder(Float64).new(len, pool: pool)
         begin
           len.times do |i|
             v = read_float64(args[0], i)
@@ -216,10 +216,10 @@ module Querious
       end
 
       # ceil(x) / ceiling(x)
-      ceil_fn = ->(args : Array(Columnar::ColumnArray), pool : Columnar::MemoryPool) : Columnar::ColumnArray do
+      ceil_fn = ->(args : Array(Arrow::ColumnArray), pool : Arrow::MemoryPool) : Arrow::ColumnArray do
         raise ArgumentError.new("ceil expects 1 argument") unless args.size == 1
         len = args[0].length
-        builder = Columnar::PrimitiveArrayBuilder(Float64).new(len, pool: pool)
+        builder = Arrow::PrimitiveArrayBuilder(Float64).new(len, pool: pool)
         begin
           len.times do |i|
             if v = read_float64(args[0], i)
@@ -234,17 +234,17 @@ module Querious
           raise ex
         end
       end
-      session.register_udf(BlockScalarUDF.new("ceil", Columnar::DataType.float64, &ceil_fn))
-      session.register_udf(BlockScalarUDF.new("ceiling", Columnar::DataType.float64, &ceil_fn))
+      session.register_udf(BlockScalarUDF.new("ceil", Arrow::DataType.float64, &ceil_fn))
+      session.register_udf(BlockScalarUDF.new("ceiling", Arrow::DataType.float64, &ceil_fn))
 
       # floor(x)
       register_unary_f64_math(session, "floor") { |v| v.floor }
 
       # sqrt(x)
-      session.register_udf("sqrt", Columnar::DataType.float64) do |args, pool|
+      session.register_udf("sqrt", Arrow::DataType.float64) do |args, pool|
         raise ArgumentError.new("sqrt expects 1 argument") unless args.size == 1
         len = args[0].length
-        builder = Columnar::PrimitiveArrayBuilder(Float64).new(len, pool: pool)
+        builder = Arrow::PrimitiveArrayBuilder(Float64).new(len, pool: pool)
         begin
           len.times do |i|
             if v = read_float64(args[0], i)
@@ -289,10 +289,10 @@ module Querious
       register_unary_f64_math(session, "radians") { |v| v * (Math::PI / 180.0) }
 
       # atan2(y, x)
-      session.register_udf("atan2", Columnar::DataType.float64) do |args, pool|
+      session.register_udf("atan2", Arrow::DataType.float64) do |args, pool|
         raise ArgumentError.new("atan2 expects 2 arguments (y, x)") unless args.size == 2
         len = args[0].length
-        builder = Columnar::PrimitiveArrayBuilder(Float64).new(len, pool: pool)
+        builder = Arrow::PrimitiveArrayBuilder(Float64).new(len, pool: pool)
         begin
           len.times do |i|
             y = read_float64(args[0], i)
@@ -311,10 +311,10 @@ module Querious
       end
 
       # log(x) -> base-10 log; log(base, x) -> log_base(x)
-      session.register_udf("log", Columnar::DataType.float64) do |args, pool|
+      session.register_udf("log", Arrow::DataType.float64) do |args, pool|
         raise ArgumentError.new("log expects 1 or 2 arguments") unless args.size == 1 || args.size == 2
         len = args[0].length
-        builder = Columnar::PrimitiveArrayBuilder(Float64).new(len, pool: pool)
+        builder = Arrow::PrimitiveArrayBuilder(Float64).new(len, pool: pool)
         begin
           if args.size == 1
             len.times do |i|
@@ -343,10 +343,10 @@ module Querious
       end
 
       # pow(base, exp) / power(base, exp)
-      pow_fn = ->(args : Array(Columnar::ColumnArray), pool : Columnar::MemoryPool) : Columnar::ColumnArray do
+      pow_fn = ->(args : Array(Arrow::ColumnArray), pool : Arrow::MemoryPool) : Arrow::ColumnArray do
         raise ArgumentError.new("pow expects 2 arguments (base, exponent)") unless args.size == 2
         len = args[0].length
-        builder = Columnar::PrimitiveArrayBuilder(Float64).new(len, pool: pool)
+        builder = Arrow::PrimitiveArrayBuilder(Float64).new(len, pool: pool)
         begin
           len.times do |i|
             b = read_float64(args[0], i)
@@ -363,14 +363,14 @@ module Querious
           raise ex
         end
       end
-      session.register_udf(BlockScalarUDF.new("pow", Columnar::DataType.float64, &pow_fn))
-      session.register_udf(BlockScalarUDF.new("power", Columnar::DataType.float64, &pow_fn))
+      session.register_udf(BlockScalarUDF.new("pow", Arrow::DataType.float64, &pow_fn))
+      session.register_udf(BlockScalarUDF.new("power", Arrow::DataType.float64, &pow_fn))
 
       # trunc(x [, digits])
-      session.register_udf("trunc", Columnar::DataType.float64) do |args, pool|
+      session.register_udf("trunc", Arrow::DataType.float64) do |args, pool|
         raise ArgumentError.new("trunc expects 1 or 2 arguments") unless args.size == 1 || args.size == 2
         len = args[0].length
-        builder = Columnar::PrimitiveArrayBuilder(Float64).new(len, pool: pool)
+        builder = Arrow::PrimitiveArrayBuilder(Float64).new(len, pool: pool)
         begin
           len.times do |i|
             v = read_float64(args[0], i)
@@ -395,30 +395,30 @@ module Querious
       end
 
       # pi() — returns 1-element array with 0 args, or matches input length with 1 dummy arg
-      session.register_udf("pi", Columnar::DataType.float64, nullable: false) do |args, pool|
+      session.register_udf("pi", Arrow::DataType.float64, nullable: false) do |args, pool|
         raise ArgumentError.new("pi expects 0 or 1 arguments") if args.size > 1
         len = zero_arg_length(args)
-        buf = Columnar::AlignedBuffer.allocate(len.to_i64 * sizeof(Float64), pool: pool, zero: false)
+        buf = Arrow::AlignedBuffer.allocate(len.to_i64 * sizeof(Float64), pool: pool, zero: false)
         ptr = buf.as_ptr(Float64)
         len.times { |i| ptr[i] = Math::PI }
-        Columnar::Float64Array.new(buf, len, nil)
+        Arrow::Float64Array.new(buf, len, nil)
       end
 
       # random() — returns 1-element array with 0 args, or matches input length with 1 dummy arg
-      session.register_udf("random", Columnar::DataType.float64, nullable: false) do |args, pool|
+      session.register_udf("random", Arrow::DataType.float64, nullable: false) do |args, pool|
         raise ArgumentError.new("random expects 0 or 1 arguments") if args.size > 1
         len = zero_arg_length(args)
-        buf = Columnar::AlignedBuffer.allocate(len.to_i64 * sizeof(Float64), pool: pool, zero: false)
+        buf = Arrow::AlignedBuffer.allocate(len.to_i64 * sizeof(Float64), pool: pool, zero: false)
         ptr = buf.as_ptr(Float64)
         len.times { |i| ptr[i] = Random.rand }
-        Columnar::Float64Array.new(buf, len, nil)
+        Arrow::Float64Array.new(buf, len, nil)
       end
 
       # isnan(x) -> Boolean
-      session.register_udf("isnan", Columnar::DataType.boolean) do |args, pool|
+      session.register_udf("isnan", Arrow::DataType.boolean) do |args, pool|
         raise ArgumentError.new("isnan expects 1 argument") unless args.size == 1
         len = args[0].length
-        builder = Columnar::BooleanArrayBuilder.new(len, pool: pool)
+        builder = Arrow::BooleanArrayBuilder.new(len, pool: pool)
         begin
           len.times do |i|
             if v = read_float64(args[0], i)
@@ -435,10 +435,10 @@ module Querious
       end
 
       # iszero(x) -> Boolean
-      session.register_udf("iszero", Columnar::DataType.boolean) do |args, pool|
+      session.register_udf("iszero", Arrow::DataType.boolean) do |args, pool|
         raise ArgumentError.new("iszero expects 1 argument") unless args.size == 1
         len = args[0].length
-        builder = Columnar::BooleanArrayBuilder.new(len, pool: pool)
+        builder = Arrow::BooleanArrayBuilder.new(len, pool: pool)
         begin
           len.times do |i|
             if v = read_float64(args[0], i)
@@ -455,10 +455,10 @@ module Querious
       end
 
       # nanvl(x, y) -> returns y if x is NaN, otherwise x
-      session.register_udf("nanvl", Columnar::DataType.float64) do |args, pool|
+      session.register_udf("nanvl", Arrow::DataType.float64) do |args, pool|
         raise ArgumentError.new("nanvl expects 2 arguments (x, y)") unless args.size == 2
         len = args[0].length
-        builder = Columnar::PrimitiveArrayBuilder(Float64).new(len, pool: pool)
+        builder = Arrow::PrimitiveArrayBuilder(Float64).new(len, pool: pool)
         begin
           len.times do |i|
             x = read_float64(args[0], i)
@@ -481,7 +481,7 @@ module Querious
       # greatest(a, b, ...) — skips NULLs, returns NULL only if all arguments are NULL
       greatest_udf = DynamicScalarUDF.new(
         "greatest",
-        ->(arg_types : Array(Columnar::DataType)) do
+        ->(arg_types : Array(Arrow::DataType)) do
           raise ArgumentError.new("greatest expects at least 1 argument") if arg_types.empty?
           common_element_type(arg_types)
         end
@@ -494,7 +494,7 @@ module Querious
           best : ArrayRef? = nil
           args.each do |arg|
             u_arr, u_idx = unwrap_row(arg, i)
-            next if u_arr.is_a?(Columnar::NullColumnArray) || u_arr.null?(u_idx)
+            next if u_arr.is_a?(Arrow::NullColumnArray) || u_arr.null?(u_idx)
             if cur = best
               if compare_elements(u_arr, u_idx, cur[0], cur[1]) > 0
                 best = {u_arr, u_idx}
@@ -512,7 +512,7 @@ module Querious
       # least(a, b, ...) — skips NULLs, returns NULL only if all arguments are NULL
       least_udf = DynamicScalarUDF.new(
         "least",
-        ->(arg_types : Array(Columnar::DataType)) do
+        ->(arg_types : Array(Arrow::DataType)) do
           raise ArgumentError.new("least expects at least 1 argument") if arg_types.empty?
           common_element_type(arg_types)
         end
@@ -525,7 +525,7 @@ module Querious
           best : ArrayRef? = nil
           args.each do |arg|
             u_arr, u_idx = unwrap_row(arg, i)
-            next if u_arr.is_a?(Columnar::NullColumnArray) || u_arr.null?(u_idx)
+            next if u_arr.is_a?(Arrow::NullColumnArray) || u_arr.null?(u_idx)
             if cur = best
               if compare_elements(u_arr, u_idx, cur[0], cur[1]) < 0
                 best = {u_arr, u_idx}
@@ -541,10 +541,10 @@ module Querious
       session.register_udf(least_udf)
 
       # gcd(a, b) -> Int64
-      session.register_udf("gcd", Columnar::DataType.int64) do |args, pool|
+      session.register_udf("gcd", Arrow::DataType.int64) do |args, pool|
         raise ArgumentError.new("gcd expects 2 arguments") unless args.size == 2
         len = args[0].length
-        builder = Columnar::PrimitiveArrayBuilder(Int64).new(len, pool: pool)
+        builder = Arrow::PrimitiveArrayBuilder(Int64).new(len, pool: pool)
         begin
           len.times do |i|
             a = read_int64(args[0], i)
@@ -567,10 +567,10 @@ module Querious
       end
 
       # lcm(a, b) -> Int64
-      session.register_udf("lcm", Columnar::DataType.int64) do |args, pool|
+      session.register_udf("lcm", Arrow::DataType.int64) do |args, pool|
         raise ArgumentError.new("lcm expects 2 arguments") unless args.size == 2
         len = args[0].length
-        builder = Columnar::PrimitiveArrayBuilder(Int64).new(len, pool: pool)
+        builder = Arrow::PrimitiveArrayBuilder(Int64).new(len, pool: pool)
         begin
           len.times do |i|
             a = read_int64(args[0], i)
@@ -600,10 +600,10 @@ module Querious
       end
 
       # factorial(n) -> Int64 (0! = 1, negative -> 1 per DataFusion/PostgreSQL, > 20 raises ArithmeticError)
-      session.register_udf("factorial", Columnar::DataType.int64) do |args, pool|
+      session.register_udf("factorial", Arrow::DataType.int64) do |args, pool|
         raise ArgumentError.new("factorial expects 1 argument") unless args.size == 1
         len = args[0].length
-        builder = Columnar::PrimitiveArrayBuilder(Int64).new(len, pool: pool)
+        builder = Arrow::PrimitiveArrayBuilder(Int64).new(len, pool: pool)
         begin
           len.times do |i|
             n = read_int64(args[0], i)

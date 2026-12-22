@@ -1,7 +1,7 @@
 require "./spec_helper"
 
 include Querious
-include Querious::Columnar
+include Arrow
 
 private def list_to_i64_arrays(la : ListArray) : Array(Array(Int64?)?)
   Array(Array(Int64?)?).new(la.length) do |i|

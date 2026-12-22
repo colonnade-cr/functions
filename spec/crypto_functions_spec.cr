@@ -1,7 +1,7 @@
 require "./spec_helper"
 
 include Querious
-include Querious::Columnar
+include Arrow
 
 describe "Crypto & Misc Functions (DataFusion parity)" do
   it "executes md5, sha224, sha256, sha384, sha512, digest, xxhash64, and uuid with zero leaks" do

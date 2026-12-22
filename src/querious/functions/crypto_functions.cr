@@ -156,10 +156,10 @@ module Querious
       name : String,
       algo : String,
     ) : Nil
-      session.register_udf(name, Columnar::DataType.utf8_view) do |args, pool|
+      session.register_udf(name, Arrow::DataType.utf8_view) do |args, pool|
         raise ArgumentError.new("#{name} expects 1 argument") unless args.size == 1
         len = args[0].length
-        builder = Columnar::Utf8ViewArrayBuilder.new(len, pool: pool)
+        builder = Arrow::Utf8ViewArrayBuilder.new(len, pool: pool)
         begin
           len.times do |i|
             if b = read_bytes(args[0], i)
@@ -184,10 +184,10 @@ module Querious
       register_hex_digest_udf(session, "sha512", "sha512")
 
       # digest(data, algo) -> BinaryView (raw digest bytes)
-      session.register_udf("digest", Columnar::DataType.binary_view) do |args, pool|
+      session.register_udf("digest", Arrow::DataType.binary_view) do |args, pool|
         raise ArgumentError.new("digest expects 2 arguments (data, algo)") unless args.size == 2
         len = args[0].length
-        builder = Columnar::BinaryViewArrayBuilder.new(len, pool: pool)
+        builder = Arrow::BinaryViewArrayBuilder.new(len, pool: pool)
         begin
           len.times do |i|
             data = read_bytes(args[0], i)
@@ -206,10 +206,10 @@ module Querious
       end
 
       # xxhash64(value [, seed]) -> Int64
-      session.register_udf("xxhash64", Columnar::DataType.int64) do |args, pool|
+      session.register_udf("xxhash64", Arrow::DataType.int64) do |args, pool|
         raise ArgumentError.new("xxhash64 expects 1 or 2 arguments (value, seed?)") unless args.size == 1 || args.size == 2
         len = args[0].length
-        builder = Columnar::PrimitiveArrayBuilder(Int64).new(len, pool: pool)
+        builder = Arrow::PrimitiveArrayBuilder(Int64).new(len, pool: pool)
         begin
           len.times do |i|
             seed = if args.size == 2
@@ -224,23 +224,23 @@ module Querious
                    end
 
             u_arr, u_idx = unwrap_row(args[0], i)
-            if u_arr.is_a?(Columnar::NullColumnArray) || u_arr.null?(u_idx)
+            if u_arr.is_a?(Arrow::NullColumnArray) || u_arr.null?(u_idx)
               builder.append_null
               next
             end
 
             h = case u_arr
-                when Columnar::Utf8ViewArray
+                when Arrow::Utf8ViewArray
                   Functions.xxhash64(u_arr.raw_bytes(u_idx), seed)
-                when Columnar::BinaryViewArray
+                when Arrow::BinaryViewArray
                   Functions.xxhash64(u_arr.raw_bytes(u_idx), seed)
-                when Columnar::Int64Array
+                when Arrow::Int64Array
                   v = u_arr.raw_value(u_idx)
                   Functions.xxhash64(Bytes.new(pointerof(v).as(Pointer(UInt8)), sizeof(Int64)), seed)
-                when Columnar::Int32Array
+                when Arrow::Int32Array
                   v = u_arr.raw_value(u_idx)
                   Functions.xxhash64(Bytes.new(pointerof(v).as(Pointer(UInt8)), sizeof(Int32)), seed)
-                when Columnar::Float64Array
+                when Arrow::Float64Array
                   v = u_arr.raw_value(u_idx)
                   Functions.xxhash64(Bytes.new(pointerof(v).as(Pointer(UInt8)), sizeof(Float64)), seed)
                 else
@@ -261,10 +261,10 @@ module Querious
       end
 
       # uuid() -> Utf8View (UUIDv4, 1 element with 0 args or args[0].length unique UUIDs)
-      session.register_udf("uuid", Columnar::DataType.utf8_view, nullable: false) do |args, pool|
+      session.register_udf("uuid", Arrow::DataType.utf8_view, nullable: false) do |args, pool|
         raise ArgumentError.new("uuid expects 0 or 1 arguments") if args.size > 1
         len = zero_arg_length(args)
-        builder = Columnar::Utf8ViewArrayBuilder.new(len, pool: pool)
+        builder = Arrow::Utf8ViewArrayBuilder.new(len, pool: pool)
         begin
           len.times { builder.append(UUID.random.to_s) }
           builder.finish

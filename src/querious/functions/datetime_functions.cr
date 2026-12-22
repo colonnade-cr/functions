@@ -13,7 +13,7 @@ module Querious
     private NS_PER_DAY   = 86_400_i64 * NS_PER_SEC
     private SECS_PER_DAY = 86_400_i64
 
-    private def self.timestamp_int64_to_time(raw : Int64, unit : Columnar::TimeUnit) : Time
+    private def self.timestamp_int64_to_time(raw : Int64, unit : Arrow::TimeUnit) : Time
       case unit
       when .second?
         Time.unix(raw)
@@ -30,7 +30,7 @@ module Querious
       end
     end
 
-    private def self.time_to_timestamp_int64(t : Time, unit : Columnar::TimeUnit) : Int64
+    private def self.time_to_timestamp_int64(t : Time, unit : Arrow::TimeUnit) : Int64
       case unit
       when .second?
         t.to_unix
@@ -58,38 +58,38 @@ module Querious
     end
 
     private def self.read_time(
-      arr : Columnar::ColumnArray,
+      arr : Arrow::ColumnArray,
       row : Int32,
-      int_default_unit : Columnar::TimeUnit = Columnar::TimeUnit::Nanosecond,
+      int_default_unit : Arrow::TimeUnit = Arrow::TimeUnit::Nanosecond,
     ) : Time?
       arr, row = unwrap_row(arr, row)
-      return nil if arr.is_a?(Columnar::NullColumnArray) || arr.null?(row)
+      return nil if arr.is_a?(Arrow::NullColumnArray) || arr.null?(row)
 
       dt = arr.data_type
       if dt.kind.date32?
-        days = arr.as(Columnar::Int32Array).raw_value(row).to_i64
+        days = arr.as(Arrow::Int32Array).raw_value(row).to_i64
         return Time.unix(days * SECS_PER_DAY)
       elsif dt.kind.timestamp?
-        raw = arr.as(Columnar::Int64Array).raw_value(row)
-        return timestamp_int64_to_time(raw, dt.time_unit || Columnar::TimeUnit::Nanosecond)
+        raw = arr.as(Arrow::Int64Array).raw_value(row)
+        return timestamp_int64_to_time(raw, dt.time_unit || Arrow::TimeUnit::Nanosecond)
       end
 
       case arr
-      when Columnar::Int64Array
+      when Arrow::Int64Array
         timestamp_int64_to_time(arr.raw_value(row), int_default_unit)
-      when Columnar::Int32Array
+      when Arrow::Int32Array
         timestamp_int64_to_time(arr.raw_value(row).to_i64, int_default_unit)
-      when Columnar::Float64Array
+      when Arrow::Float64Array
         v = arr.raw_value(row)
         secs = v.floor.to_i64
         nanos = ((v - secs.to_f64) * 1_000_000_000.0).round.to_i64
         Time.unix(secs) + nanos.nanoseconds
-      when Columnar::Float32Array
+      when Arrow::Float32Array
         v = arr.raw_value(row).to_f64
         secs = v.floor.to_i64
         nanos = ((v - secs.to_f64) * 1_000_000_000.0).round.to_i64
         Time.unix(secs) + nanos.nanoseconds
-      when Columnar::Utf8ViewArray
+      when Arrow::Utf8ViewArray
         parse_timestamp_string(String.new(arr.raw_bytes(row)))
       else
         raise TypeError.new("Expected Timestamp, Date32, numeric, or string array, got #{dt}")
@@ -247,11 +247,11 @@ module Querious
       total
     end
 
-    private def self.read_stride_ns(arr : Columnar::ColumnArray, row : Int32) : Int64?
+    private def self.read_stride_ns(arr : Arrow::ColumnArray, row : Int32) : Int64?
       arr, row = unwrap_row(arr, row)
-      return nil if arr.is_a?(Columnar::NullColumnArray) || arr.null?(row)
+      return nil if arr.is_a?(Arrow::NullColumnArray) || arr.null?(row)
       case arr
-      when Columnar::IntervalArray
+      when Arrow::IntervalArray
         case arr.unit
         when .day_time?
           dt = arr.raw_day_time(row)
@@ -263,12 +263,12 @@ module Querious
         else
           raise ArgumentError.new("date_bin does not support YearMonth stride intervals")
         end
-      when Columnar::Utf8ViewArray
+      when Arrow::Utf8ViewArray
         parse_stride_string_ns(String.new(arr.raw_bytes(row)))
-      when Columnar::Int64Array
+      when Arrow::Int64Array
         raw = arr.raw_value(row)
         if arr.data_type.kind.duration?
-          case arr.data_type.time_unit || Columnar::TimeUnit::Nanosecond
+          case arr.data_type.time_unit || Arrow::TimeUnit::Nanosecond
           when .second?      then raw * NS_PER_SEC
           when .millisecond? then raw * NS_PER_MILLI
           when .microsecond? then raw * NS_PER_MICRO
@@ -290,7 +290,7 @@ module Querious
       ((t.hour.to_i64 * 3600_i64 + t.minute.to_i64 * 60_i64 + t.second.to_i64) * NS_PER_SEC) + t.nanosecond.to_i64
     end
 
-    private def self.compute_calendar_age(t1 : Time, t2 : Time) : Columnar::IntervalMonthDayNano
+    private def self.compute_calendar_age(t1 : Time, t2 : Time) : Arrow::IntervalMonthDayNano
       if t1 < t2
         return -compute_calendar_age(t2, t1)
       end
@@ -313,28 +313,28 @@ module Querious
         months += 12
         years -= 1
       end
-      Columnar::IntervalMonthDayNano.new((years * 12 + months).to_i32, days.to_i32, nanos)
+      Arrow::IntervalMonthDayNano.new((years * 12 + months).to_i32, days.to_i32, nanos)
     end
 
     private def self.register_to_timestamp_variant(
       session : Session,
       name : String,
-      unit : Columnar::TimeUnit,
+      unit : Arrow::TimeUnit,
     ) : Nil
-      out_dt = Columnar::DataType.timestamp(unit)
+      out_dt = Arrow::DataType.timestamp(unit)
       session.register_udf(name, out_dt) do |args, pool|
         raise ArgumentError.new("#{name} expects at least 1 argument") if args.empty?
         len = args[0].length
-        builder = Columnar::PrimitiveArrayBuilder(Int64).new(len, pool: pool, data_type: out_dt)
+        builder = Arrow::PrimitiveArrayBuilder(Int64).new(len, pool: pool, data_type: out_dt)
         begin
           len.times do |i|
             src_arr, src_idx = unwrap_row(args[0], i)
-            if src_arr.is_a?(Columnar::NullColumnArray) || src_arr.null?(src_idx)
+            if src_arr.is_a?(Arrow::NullColumnArray) || src_arr.null?(src_idx)
               builder.append_null
               next
             end
 
-            t = if args.size > 1 && src_arr.is_a?(Columnar::Utf8ViewArray)
+            t = if args.size > 1 && src_arr.is_a?(Arrow::Utf8ViewArray)
                   fmts = [] of String
                   any_null_fmt = false
                   (1...args.size).each do |f_idx|
@@ -352,17 +352,17 @@ module Querious
                   parse_timestamp_string(String.new(src_arr.raw_bytes(src_idx)), fmts)
                 elsif src_arr.data_type.kind.timestamp? || src_arr.data_type.kind.date32?
                   read_time(src_arr, src_idx).not_nil!
-                elsif src_arr.is_a?(Columnar::Int64Array) || src_arr.is_a?(Columnar::Int32Array) ||
-                      src_arr.is_a?(Columnar::Int16Array) || src_arr.is_a?(Columnar::Int8Array) ||
-                      src_arr.is_a?(Columnar::UInt64Array) || src_arr.is_a?(Columnar::UInt32Array) ||
-                      src_arr.is_a?(Columnar::UInt16Array) || src_arr.is_a?(Columnar::UInt8Array)
+                elsif src_arr.is_a?(Arrow::Int64Array) || src_arr.is_a?(Arrow::Int32Array) ||
+                      src_arr.is_a?(Arrow::Int16Array) || src_arr.is_a?(Arrow::Int8Array) ||
+                      src_arr.is_a?(Arrow::UInt64Array) || src_arr.is_a?(Arrow::UInt32Array) ||
+                      src_arr.is_a?(Arrow::UInt16Array) || src_arr.is_a?(Arrow::UInt8Array)
                   # DataFusion convention: to_timestamp(int) treats int as seconds,
                   # to_timestamp_millis(int) as millis, to_timestamp_micros(int) as micros,
                   # to_timestamp_seconds(int) as seconds.
-                  int_unit = name == "to_timestamp" ? Columnar::TimeUnit::Second : unit
+                  int_unit = name == "to_timestamp" ? Arrow::TimeUnit::Second : unit
                   timestamp_int64_to_time(read_int64(src_arr, src_idx).not_nil!, int_unit)
                 else
-                  read_time(src_arr, src_idx, Columnar::TimeUnit::Second).not_nil!
+                  read_time(src_arr, src_idx, Arrow::TimeUnit::Second).not_nil!
                 end
             builder.append(time_to_timestamp_int64(t, unit))
           end
@@ -378,8 +378,8 @@ module Querious
       # date_trunc(unit, ts) — honors Timestamp TimeUnit AND supports Date32
       date_trunc_udf = DynamicScalarUDF.new(
         "date_trunc",
-        ->(arg_types : Array(Columnar::DataType)) do
-          arg_types.size >= 2 ? arg_types[1] : Columnar::DataType.timestamp(Columnar::TimeUnit::Nanosecond)
+        ->(arg_types : Array(Arrow::DataType)) do
+          arg_types.size >= 2 ? arg_types[1] : Arrow::DataType.timestamp(Arrow::TimeUnit::Nanosecond)
         end
       ) do |args, pool|
         raise ArgumentError.new("date_trunc expects 2 arguments (unit, ts)") unless args.size == 2
@@ -387,7 +387,7 @@ module Querious
         out_dt = args[1].data_type
 
         if out_dt.kind.date32?
-          builder = Columnar::PrimitiveArrayBuilder(Int32).new(len, pool: pool, data_type: out_dt)
+          builder = Arrow::PrimitiveArrayBuilder(Int32).new(len, pool: pool, data_type: out_dt)
           begin
             len.times do |i|
               unit = read_string(args[0], i)
@@ -406,8 +406,8 @@ module Querious
             raise ex
           end
         else
-          out_unit = out_dt.kind.timestamp? ? (out_dt.time_unit || Columnar::TimeUnit::Nanosecond) : Columnar::TimeUnit::Nanosecond
-          builder = Columnar::PrimitiveArrayBuilder(Int64).new(len, pool: pool, data_type: out_dt)
+          out_unit = out_dt.kind.timestamp? ? (out_dt.time_unit || Arrow::TimeUnit::Nanosecond) : Arrow::TimeUnit::Nanosecond
+          builder = Arrow::PrimitiveArrayBuilder(Int64).new(len, pool: pool, data_type: out_dt)
           begin
             len.times do |i|
               unit = read_string(args[0], i)
@@ -430,10 +430,10 @@ module Querious
       session.register_udf(date_trunc_udf)
 
       # extract(part, ts) / date_part(part, ts) — honors Timestamp TimeUnit AND Date32
-      extract_fn = ->(args : Array(Columnar::ColumnArray), pool : Columnar::MemoryPool) : Columnar::ColumnArray do
+      extract_fn = ->(args : Array(Arrow::ColumnArray), pool : Arrow::MemoryPool) : Arrow::ColumnArray do
         raise ArgumentError.new("extract expects 2 arguments (part, ts)") unless args.size == 2
         len = args[1].length
-        builder = Columnar::PrimitiveArrayBuilder(Int64).new(len, pool: pool)
+        builder = Arrow::PrimitiveArrayBuilder(Int64).new(len, pool: pool)
         begin
           len.times do |i|
             part = read_string(args[0], i)
@@ -452,72 +452,72 @@ module Querious
           raise ex
         end
       end
-      session.register_udf(BlockScalarUDF.new("extract", Columnar::DataType.int64, &extract_fn))
-      session.register_udf(BlockScalarUDF.new("date_part", Columnar::DataType.int64, &extract_fn))
+      session.register_udf(BlockScalarUDF.new("extract", Arrow::DataType.int64, &extract_fn))
+      session.register_udf(BlockScalarUDF.new("date_part", Arrow::DataType.int64, &extract_fn))
 
       # now_ns() -> Int64 (nanoseconds since epoch)
-      session.register_udf("now_ns", Columnar::DataType.int64, nullable: false) do |args, pool|
+      session.register_udf("now_ns", Arrow::DataType.int64, nullable: false) do |args, pool|
         raise ArgumentError.new("now_ns expects 0 or 1 arguments") if args.size > 1
         len = zero_arg_length(args)
         now = Time.utc.to_unix_ns.to_i64
-        buf = Columnar::AlignedBuffer.allocate(len.to_i64 * sizeof(Int64), pool: pool, zero: false)
+        buf = Arrow::AlignedBuffer.allocate(len.to_i64 * sizeof(Int64), pool: pool, zero: false)
         ptr = buf.as_ptr(Int64)
         len.times { |i| ptr[i] = now }
-        Columnar::Int64Array.new(buf, len, nil)
+        Arrow::Int64Array.new(buf, len, nil)
       end
 
       # now() / current_timestamp() -> Timestamp(Nanosecond)
-      now_ts_dt = Columnar::DataType.timestamp(Columnar::TimeUnit::Nanosecond)
-      now_ts_fn = ->(args : Array(Columnar::ColumnArray), pool : Columnar::MemoryPool) : Columnar::ColumnArray do
+      now_ts_dt = Arrow::DataType.timestamp(Arrow::TimeUnit::Nanosecond)
+      now_ts_fn = ->(args : Array(Arrow::ColumnArray), pool : Arrow::MemoryPool) : Arrow::ColumnArray do
         raise ArgumentError.new("now/current_timestamp expects 0 or 1 arguments") if args.size > 1
         len = zero_arg_length(args)
         now = Time.utc.to_unix_ns.to_i64
-        buf = Columnar::AlignedBuffer.allocate(len.to_i64 * sizeof(Int64), pool: pool, zero: false)
+        buf = Arrow::AlignedBuffer.allocate(len.to_i64 * sizeof(Int64), pool: pool, zero: false)
         ptr = buf.as_ptr(Int64)
         len.times { |i| ptr[i] = now }
-        Columnar::Int64Array.new(buf, len, nil, now_ts_dt)
+        Arrow::Int64Array.new(buf, len, nil, now_ts_dt)
       end
       session.register_udf(BlockScalarUDF.new("now", now_ts_dt, nullable: false, &now_ts_fn))
       session.register_udf(BlockScalarUDF.new("current_timestamp", now_ts_dt, nullable: false, &now_ts_fn))
 
       # current_date() -> Date32
-      session.register_udf("current_date", Columnar::DataType.date32, nullable: false) do |args, pool|
+      session.register_udf("current_date", Arrow::DataType.date32, nullable: false) do |args, pool|
         raise ArgumentError.new("current_date expects 0 or 1 arguments") if args.size > 1
         len = zero_arg_length(args)
         today = time_to_date32(Time.utc)
-        buf = Columnar::AlignedBuffer.allocate(len.to_i64 * sizeof(Int32), pool: pool, zero: false)
+        buf = Arrow::AlignedBuffer.allocate(len.to_i64 * sizeof(Int32), pool: pool, zero: false)
         ptr = buf.as_ptr(Int32)
         len.times { |i| ptr[i] = today }
-        Columnar::Int32Array.new(buf, len, nil, Columnar::DataType.date32)
+        Arrow::Int32Array.new(buf, len, nil, Arrow::DataType.date32)
       end
 
       # to_timestamp / to_timestamp_seconds / to_timestamp_millis / to_timestamp_micros
-      register_to_timestamp_variant(session, "to_timestamp", Columnar::TimeUnit::Nanosecond)
-      register_to_timestamp_variant(session, "to_timestamp_seconds", Columnar::TimeUnit::Second)
-      register_to_timestamp_variant(session, "to_timestamp_millis", Columnar::TimeUnit::Millisecond)
-      register_to_timestamp_variant(session, "to_timestamp_micros", Columnar::TimeUnit::Microsecond)
+      register_to_timestamp_variant(session, "to_timestamp", Arrow::TimeUnit::Nanosecond)
+      register_to_timestamp_variant(session, "to_timestamp_seconds", Arrow::TimeUnit::Second)
+      register_to_timestamp_variant(session, "to_timestamp_millis", Arrow::TimeUnit::Millisecond)
+      register_to_timestamp_variant(session, "to_timestamp_micros", Arrow::TimeUnit::Microsecond)
 
       # to_date(val [, fmt, ...]) -> Date32
-      session.register_udf("to_date", Columnar::DataType.date32) do |args, pool|
+      session.register_udf("to_date", Arrow::DataType.date32) do |args, pool|
         raise ArgumentError.new("to_date expects at least 1 argument") if args.empty?
         len = args[0].length
-        builder = Columnar::PrimitiveArrayBuilder(Int32).new(len, pool: pool, data_type: Columnar::DataType.date32)
+        builder = Arrow::PrimitiveArrayBuilder(Int32).new(len, pool: pool, data_type: Arrow::DataType.date32)
         begin
           len.times do |i|
             src_arr, src_idx = unwrap_row(args[0], i)
-            if src_arr.is_a?(Columnar::NullColumnArray) || src_arr.null?(src_idx)
+            if src_arr.is_a?(Arrow::NullColumnArray) || src_arr.null?(src_idx)
               builder.append_null
               next
             end
 
             if src_arr.data_type.kind.date32?
-              builder.append(src_arr.as(Columnar::Int32Array).raw_value(src_idx))
+              builder.append(src_arr.as(Arrow::Int32Array).raw_value(src_idx))
             elsif src_arr.data_type.kind.timestamp?
               t = read_time(src_arr, src_idx).not_nil!
               builder.append(time_to_date32(t))
-            elsif src_arr.is_a?(Columnar::Int64Array) || src_arr.is_a?(Columnar::Int32Array)
+            elsif src_arr.is_a?(Arrow::Int64Array) || src_arr.is_a?(Arrow::Int32Array)
               builder.append(read_int64(src_arr, src_idx).not_nil!.to_i32)
-            elsif src_arr.is_a?(Columnar::Utf8ViewArray)
+            elsif src_arr.is_a?(Arrow::Utf8ViewArray)
               fmts = if args.size > 1
                        list = [] of String
                        any_null_fmt = false
@@ -551,10 +551,10 @@ module Querious
       end
 
       # to_char(ts, fmt) / strftime(ts, fmt) -> Utf8View
-      to_char_fn = ->(args : Array(Columnar::ColumnArray), pool : Columnar::MemoryPool) : Columnar::ColumnArray do
+      to_char_fn = ->(args : Array(Arrow::ColumnArray), pool : Arrow::MemoryPool) : Arrow::ColumnArray do
         raise ArgumentError.new("to_char/strftime expects 2 arguments (ts, format)") unless args.size == 2
         len = args[0].length
-        builder = Columnar::Utf8ViewArrayBuilder.new(len, pool: pool)
+        builder = Arrow::Utf8ViewArrayBuilder.new(len, pool: pool)
         begin
           len.times do |i|
             t = read_time(args[0], i)
@@ -571,14 +571,14 @@ module Querious
           raise ex
         end
       end
-      session.register_udf(BlockScalarUDF.new("to_char", Columnar::DataType.utf8_view, &to_char_fn))
-      session.register_udf(BlockScalarUDF.new("strftime", Columnar::DataType.utf8_view, &to_char_fn))
+      session.register_udf(BlockScalarUDF.new("to_char", Arrow::DataType.utf8_view, &to_char_fn))
+      session.register_udf(BlockScalarUDF.new("strftime", Arrow::DataType.utf8_view, &to_char_fn))
 
       # make_date(year, month, day) -> Date32
-      session.register_udf("make_date", Columnar::DataType.date32) do |args, pool|
+      session.register_udf("make_date", Arrow::DataType.date32) do |args, pool|
         raise ArgumentError.new("make_date expects 3 arguments (year, month, day)") unless args.size == 3
         len = args[0].length
-        builder = Columnar::PrimitiveArrayBuilder(Int32).new(len, pool: pool, data_type: Columnar::DataType.date32)
+        builder = Arrow::PrimitiveArrayBuilder(Int32).new(len, pool: pool, data_type: Arrow::DataType.date32)
         begin
           len.times do |i|
             y = read_int64(args[0], i)
@@ -601,19 +601,19 @@ module Querious
       # date_bin(stride, source [, origin]) -> Timestamp
       date_bin_udf = DynamicScalarUDF.new(
         "date_bin",
-        ->(arg_types : Array(Columnar::DataType)) do
+        ->(arg_types : Array(Arrow::DataType)) do
           if arg_types.size >= 2 && arg_types[1].kind.timestamp?
             arg_types[1]
           else
-            Columnar::DataType.timestamp(Columnar::TimeUnit::Nanosecond)
+            Arrow::DataType.timestamp(Arrow::TimeUnit::Nanosecond)
           end
         end
       ) do |args, pool|
         raise ArgumentError.new("date_bin expects 2 or 3 arguments (stride, source [, origin])") unless args.size == 2 || args.size == 3
         len = args[1].length
-        out_dt = args[1].data_type.kind.timestamp? ? args[1].data_type : Columnar::DataType.timestamp(Columnar::TimeUnit::Nanosecond)
-        out_unit = out_dt.time_unit || Columnar::TimeUnit::Nanosecond
-        builder = Columnar::PrimitiveArrayBuilder(Int64).new(len, pool: pool, data_type: out_dt)
+        out_dt = args[1].data_type.kind.timestamp? ? args[1].data_type : Arrow::DataType.timestamp(Arrow::TimeUnit::Nanosecond)
+        out_unit = out_dt.time_unit || Arrow::TimeUnit::Nanosecond
+        builder = Arrow::PrimitiveArrayBuilder(Int64).new(len, pool: pool, data_type: out_dt)
         begin
           len.times do |i|
             stride_ns = read_stride_ns(args[0], i)
@@ -640,11 +640,11 @@ module Querious
       session.register_udf(date_bin_udf)
 
       # age(ts1 [, ts2]) -> Interval(MonthDayNano)
-      age_dt = Columnar::DataType.interval(Columnar::IntervalUnit::MonthDayNano)
+      age_dt = Arrow::DataType.interval(Arrow::IntervalUnit::MonthDayNano)
       session.register_udf("age", age_dt) do |args, pool|
         raise ArgumentError.new("age expects 1 or 2 arguments (ts1 [, ts2])") unless args.size == 1 || args.size == 2
         len = args[0].length
-        items = Array(Columnar::IntervalMonthDayNano?).new(len, nil)
+        items = Array(Arrow::IntervalMonthDayNano?).new(len, nil)
         today_midnight = begin
           now = Time.utc
           Time.utc(now.year, now.month, now.day)
@@ -658,7 +658,7 @@ module Querious
             items[i] = (t1 && t2) ? compute_calendar_age(t1, t2) : nil
           end
         end
-        Columnar::IntervalArray.from_month_day_nano(items, pool: pool)
+        Arrow::IntervalArray.from_month_day_nano(items, pool: pool)
       end
     end
   end

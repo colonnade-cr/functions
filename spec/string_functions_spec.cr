@@ -1,7 +1,7 @@
 require "./spec_helper"
 
 include Querious
-include Querious::Columnar
+include Arrow
 
 describe "String & Regexp Functions (DataFusion parity)" do
   it "executes trim, pad, left/right, repeat, reverse, replace, translate, strpos, predicates via SQL" do

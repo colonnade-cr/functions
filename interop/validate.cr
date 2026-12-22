@@ -117,15 +117,15 @@ def duckdb_query(duckdb_bin : String, db_path : String, sql : String) : Array(Ar
   end
 end
 
-def extract_cell(col : Querious::Columnar::ColumnArray, row : Int32) : NormCell
-  if col.is_a?(Querious::Columnar::ConstantArray)
+def extract_cell(col : Arrow::ColumnArray, row : Int32) : NormCell
+  if col.is_a?(Arrow::ConstantArray)
     return extract_cell(col.value, 0)
   end
-  return NormCell.null if col.is_a?(Querious::Columnar::NullColumnArray) || col.null?(row)
+  return NormCell.null if col.is_a?(Arrow::NullColumnArray) || col.null?(row)
   case col
-  when Querious::Columnar::Int8Array  then NormCell.from_num(col.raw_value(row).to_f64)
-  when Querious::Columnar::Int16Array then NormCell.from_num(col.raw_value(row).to_f64)
-  when Querious::Columnar::Int32Array
+  when Arrow::Int8Array  then NormCell.from_num(col.raw_value(row).to_f64)
+  when Arrow::Int16Array then NormCell.from_num(col.raw_value(row).to_f64)
+  when Arrow::Int32Array
     if col.data_type.kind.date32?
       days = col.raw_value(row).to_i64
       t = Time.unix(days * 86_400_i64)
@@ -133,17 +133,17 @@ def extract_cell(col : Querious::Columnar::ColumnArray, row : Int32) : NormCell
     else
       NormCell.from_num(col.raw_value(row).to_f64)
     end
-  when Querious::Columnar::Int64Array   then NormCell.from_num(col.raw_value(row).to_f64)
-  when Querious::Columnar::UInt8Array   then NormCell.from_num(col.raw_value(row).to_f64)
-  when Querious::Columnar::UInt16Array  then NormCell.from_num(col.raw_value(row).to_f64)
-  when Querious::Columnar::UInt32Array  then NormCell.from_num(col.raw_value(row).to_f64)
-  when Querious::Columnar::UInt64Array  then NormCell.from_num(col.raw_value(row).to_f64)
-  when Querious::Columnar::Float32Array then NormCell.from_num(col.raw_value(row).to_f64)
-  when Querious::Columnar::Float64Array then NormCell.from_num(col.raw_value(row))
-  when Querious::Columnar::BooleanArray then NormCell.from_bool(col.raw_value(row))
-  when Querious::Columnar::Utf8ViewArray
+  when Arrow::Int64Array   then NormCell.from_num(col.raw_value(row).to_f64)
+  when Arrow::UInt8Array   then NormCell.from_num(col.raw_value(row).to_f64)
+  when Arrow::UInt16Array  then NormCell.from_num(col.raw_value(row).to_f64)
+  when Arrow::UInt32Array  then NormCell.from_num(col.raw_value(row).to_f64)
+  when Arrow::UInt64Array  then NormCell.from_num(col.raw_value(row).to_f64)
+  when Arrow::Float32Array then NormCell.from_num(col.raw_value(row).to_f64)
+  when Arrow::Float64Array then NormCell.from_num(col.raw_value(row))
+  when Arrow::BooleanArray then NormCell.from_bool(col.raw_value(row))
+  when Arrow::Utf8ViewArray
     NormCell.from_str(String.new(col.raw_bytes(row)))
-  when Querious::Columnar::DictionaryArray
+  when Arrow::DictionaryArray
     NormCell.from_str(col.value_string_at(row))
   else
     raise "Unsupported column type in differential extractor: #{col.class}"
@@ -193,27 +193,27 @@ def compare_rows(q_rows : Array(Array(NormCell)), d_rows : Array(Array(NormCell)
   nil
 end
 
-def build_i64_array(vals : Array(Int64?), pool : Querious::Columnar::MemoryPool, data_type : Querious::Columnar::DataType = Querious::Columnar::DataType.int64) : Querious::Columnar::ColumnArray
-  b = Querious::Columnar::PrimitiveArrayBuilder(Int64).new(vals.size, pool: pool, data_type: data_type)
+def build_i64_array(vals : Array(Int64?), pool : Arrow::MemoryPool, data_type : Arrow::DataType = Arrow::DataType.int64) : Arrow::ColumnArray
+  b = Arrow::PrimitiveArrayBuilder(Int64).new(vals.size, pool: pool, data_type: data_type)
   vals.each { |v| v.nil? ? b.append_null : b.append(v) }
   b.finish
 end
 
-def build_f64_array(vals : Array(Float64?), pool : Querious::Columnar::MemoryPool) : Querious::Columnar::ColumnArray
-  b = Querious::Columnar::PrimitiveArrayBuilder(Float64).new(vals.size, pool: pool)
+def build_f64_array(vals : Array(Float64?), pool : Arrow::MemoryPool) : Arrow::ColumnArray
+  b = Arrow::PrimitiveArrayBuilder(Float64).new(vals.size, pool: pool)
   vals.each { |v| v.nil? ? b.append_null : b.append(v) }
   b.finish
 end
 
-def build_str_array(vals : Array(String?), pool : Querious::Columnar::MemoryPool) : Querious::Columnar::ColumnArray
-  b = Querious::Columnar::Utf8ViewArrayBuilder.new(vals.size, pool: pool)
+def build_str_array(vals : Array(String?), pool : Arrow::MemoryPool) : Arrow::ColumnArray
+  b = Arrow::Utf8ViewArrayBuilder.new(vals.size, pool: pool)
   vals.each { |v| v.nil? ? b.append_null : b.append(v) }
   b.finish
 end
 
-def build_i64_list_array(vals : Array(Array(Int64)?), pool : Querious::Columnar::MemoryPool) : Querious::Columnar::ColumnArray
-  lb = Querious::Columnar::ListArrayBuilder.new(vals.size, pool: pool)
-  vb = Querious::Columnar::PrimitiveArrayBuilder(Int64).new(vals.size * 4, pool: pool)
+def build_i64_list_array(vals : Array(Array(Int64)?), pool : Arrow::MemoryPool) : Arrow::ColumnArray
+  lb = Arrow::ListArrayBuilder.new(vals.size, pool: pool)
+  vb = Arrow::PrimitiveArrayBuilder(Int64).new(vals.size * 4, pool: pool)
   vals.each do |list|
     if list.nil?
       lb.append_null
@@ -223,7 +223,7 @@ def build_i64_list_array(vals : Array(Array(Int64)?), pool : Querious::Columnar:
     end
   end
   child = vb.finish
-  lb.finish(child, Querious::Columnar::DataType.list(Querious::Columnar::DataType.int64))
+  lb.finish(child, Arrow::DataType.list(Arrow::DataType.int64))
 end
 
 def build_queries : Array(QuerySpec)
@@ -471,7 +471,7 @@ work_dir = File.tempname("querious_functions_interop")
 Dir.mkdir_p(work_dir)
 db_path = File.join(work_dir, "functions.duckdb")
 
-pool = Querious::Columnar::MemoryPool.new
+pool = Arrow::MemoryPool.new
 
 begin
   # 8 deterministic rows covering normal values, edge cases, and NULLs in every column
@@ -616,23 +616,23 @@ begin
   session = Querious::Session.new(Querious::RuntimeEnv.new(memory_pool: pool))
   session.register_builtin_functions
 
-  ts_dt = Querious::Columnar::DataType.timestamp(Querious::Columnar::TimeUnit::Nanosecond)
-  arr_dt = Querious::Columnar::DataType.list(Querious::Columnar::DataType.int64)
-  schema = Querious::Columnar::Schema.new([
-    Querious::Columnar::Field.new("id", Querious::Columnar::DataType.int64),
-    Querious::Columnar::Field.new("s", Querious::Columnar::DataType.utf8_view, nullable: true),
-    Querious::Columnar::Field.new("s2", Querious::Columnar::DataType.utf8_view, nullable: true),
-    Querious::Columnar::Field.new("i", Querious::Columnar::DataType.int64, nullable: true),
-    Querious::Columnar::Field.new("i2", Querious::Columnar::DataType.int64, nullable: true),
-    Querious::Columnar::Field.new("f", Querious::Columnar::DataType.float64, nullable: true),
-    Querious::Columnar::Field.new("f_pos", Querious::Columnar::DataType.float64, nullable: true),
-    Querious::Columnar::Field.new("f_unit", Querious::Columnar::DataType.float64, nullable: true),
-    Querious::Columnar::Field.new("ts", ts_dt, nullable: true),
-    Querious::Columnar::Field.new("jdoc", Querious::Columnar::DataType.utf8_view, nullable: true),
-    Querious::Columnar::Field.new("arr", arr_dt, nullable: true),
+  ts_dt = Arrow::DataType.timestamp(Arrow::TimeUnit::Nanosecond)
+  arr_dt = Arrow::DataType.list(Arrow::DataType.int64)
+  schema = Arrow::Schema.new([
+    Arrow::Field.new("id", Arrow::DataType.int64),
+    Arrow::Field.new("s", Arrow::DataType.utf8_view, nullable: true),
+    Arrow::Field.new("s2", Arrow::DataType.utf8_view, nullable: true),
+    Arrow::Field.new("i", Arrow::DataType.int64, nullable: true),
+    Arrow::Field.new("i2", Arrow::DataType.int64, nullable: true),
+    Arrow::Field.new("f", Arrow::DataType.float64, nullable: true),
+    Arrow::Field.new("f_pos", Arrow::DataType.float64, nullable: true),
+    Arrow::Field.new("f_unit", Arrow::DataType.float64, nullable: true),
+    Arrow::Field.new("ts", ts_dt, nullable: true),
+    Arrow::Field.new("jdoc", Arrow::DataType.utf8_view, nullable: true),
+    Arrow::Field.new("arr", arr_dt, nullable: true),
   ])
 
-  batch = Querious::Columnar::RecordBatch.new(schema, [
+  batch = Arrow::RecordBatch.new(schema, [
     build_i64_array(rows.map { |r| r[0].as(Int64?) }, pool),
     build_str_array(rows.map { |r| r[1] }, pool),
     build_str_array(rows.map { |r| r[2] }, pool),
@@ -644,7 +644,7 @@ begin
     build_i64_array(rows.map { |r| r[8].try(&.to_unix_ns.to_i64) }, pool, ts_dt),
     build_str_array(rows.map { |r| r[9] }, pool),
     build_i64_list_array(rows.map { |r| r[10] }, pool),
-  ] of Querious::Columnar::ColumnArray, rows.size)
+  ] of Arrow::ColumnArray, rows.size)
 
   tbl = session.register_batches("fn_data", schema, [batch])
 

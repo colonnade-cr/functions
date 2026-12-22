@@ -1,4 +1,6 @@
 require "querious-engine"
+require "arrow-variant"
+require "./querious/functions/variant"
 require "./querious/functions/builtin_functions"
 
 module Querious

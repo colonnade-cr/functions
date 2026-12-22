@@ -23,16 +23,16 @@ describe "Querious::Functions Observability Time-Series & Safe Regex" do
       Querious::Functions.prom_irate([100.0, 25.0], [10_000_000_000_i64, 20_000_000_000_i64]).not_nil!.should be_close(2.5, 1e-9)
 
       # End-to-end SQL via ARRAY_AGG + rate/irate/increase/delta
-      schema = Querious::Columnar::Schema.new([
-        Querious::Columnar::Field.new("series", Querious::Columnar::DataType.utf8_view, nullable: false),
-        Querious::Columnar::Field.new("ts", Querious::Columnar::DataType.timestamp, nullable: false),
-        Querious::Columnar::Field.new("val", Querious::Columnar::DataType.float64, nullable: false),
+      schema = Arrow::Schema.new([
+        Arrow::Field.new("series", Arrow::DataType.utf8_view, nullable: false),
+        Arrow::Field.new("ts", Arrow::DataType.timestamp, nullable: false),
+        Arrow::Field.new("val", Arrow::DataType.float64, nullable: false),
       ])
-      batch = Querious::Columnar::RecordBatch.new(schema, [
-        Querious::Columnar::Utf8ViewArray.from_values(["http_req", "http_req", "http_req", "http_req"], pool: pool),
-        Querious::Columnar::Int64Array.from_values(ts, pool: pool, data_type: Querious::Columnar::DataType.timestamp),
-        Querious::Columnar::Float64Array.from_values(vals, pool: pool),
-      ] of Querious::Columnar::ColumnArray)
+      batch = Arrow::RecordBatch.new(schema, [
+        Arrow::Utf8ViewArray.from_values(["http_req", "http_req", "http_req", "http_req"], pool: pool),
+        Arrow::Int64Array.from_values(ts, pool: pool, data_type: Arrow::DataType.timestamp),
+        Arrow::Float64Array.from_values(vals, pool: pool),
+      ] of Arrow::ColumnArray)
       tbl = session.register_batches("counters", schema, [batch])
       begin
         res = session.collect(session.sql(<<-SQL))
@@ -47,10 +47,10 @@ describe "Querious::Functions Observability Time-Series & Safe Regex" do
         SQL
         begin
           b = res[0]
-          b["r"].as(Querious::Columnar::Float64Array)[0].not_nil!.should be_close(125.0 / 30.0, 1e-9)
-          b["ir"].as(Querious::Columnar::Float64Array)[0].not_nil!.should be_close(5.0, 1e-9)
-          b["inc"].as(Querious::Columnar::Float64Array)[0].not_nil!.should be_close(125.0, 1e-9)
-          b["d"].as(Querious::Columnar::Float64Array)[0].not_nil!.should be_close(25.0, 1e-9)
+          b["r"].as(Arrow::Float64Array)[0].not_nil!.should be_close(125.0 / 30.0, 1e-9)
+          b["ir"].as(Arrow::Float64Array)[0].not_nil!.should be_close(5.0, 1e-9)
+          b["inc"].as(Arrow::Float64Array)[0].not_nil!.should be_close(125.0, 1e-9)
+          b["d"].as(Arrow::Float64Array)[0].not_nil!.should be_close(25.0, 1e-9)
         ensure
           res.each(&.release)
         end
@@ -92,18 +92,18 @@ describe "Querious::Functions Observability Time-Series & Safe Regex" do
       Querious::Functions.exp_histogram_quantile(5.0 / 6.0, 0, 10_i64, 0.0, 0, [10.0], 0, [10.0]).not_nil!.should be_close(1.5, 1e-9)
 
       # SQL UDF verification for both histogram_quantile and exp_histogram_quantile
-      h_schema = Querious::Columnar::Schema.new([
-        Querious::Columnar::Field.new("bounds", Querious::Columnar::DataType.list(Querious::Columnar::DataType.float64), nullable: false),
-        Querious::Columnar::Field.new("counts", Querious::Columnar::DataType.list(Querious::Columnar::DataType.float64), nullable: false),
-        Querious::Columnar::Field.new("pos_counts", Querious::Columnar::DataType.list(Querious::Columnar::DataType.float64), nullable: false),
-        Querious::Columnar::Field.new("neg_counts", Querious::Columnar::DataType.list(Querious::Columnar::DataType.float64), nullable: false),
+      h_schema = Arrow::Schema.new([
+        Arrow::Field.new("bounds", Arrow::DataType.list(Arrow::DataType.float64), nullable: false),
+        Arrow::Field.new("counts", Arrow::DataType.list(Arrow::DataType.float64), nullable: false),
+        Arrow::Field.new("pos_counts", Arrow::DataType.list(Arrow::DataType.float64), nullable: false),
+        Arrow::Field.new("neg_counts", Arrow::DataType.list(Arrow::DataType.float64), nullable: false),
       ])
-      hb = Querious::Columnar::RecordBatch.new(h_schema, [
-        Querious::Columnar::ListArray.from_float64_lists([[0.1, 0.5, 1.0]], pool: pool),
-        Querious::Columnar::ListArray.from_float64_lists([[10.0, 20.0, 50.0, 20.0]], pool: pool),
-        Querious::Columnar::ListArray.from_float64_lists([[10.0, 10.0, 10.0]], pool: pool),
-        Querious::Columnar::ListArray.from_float64_lists([[] of Float64], pool: pool),
-      ] of Querious::Columnar::ColumnArray)
+      hb = Arrow::RecordBatch.new(h_schema, [
+        Arrow::ListArray.from_float64_lists([[0.1, 0.5, 1.0]], pool: pool),
+        Arrow::ListArray.from_float64_lists([[10.0, 20.0, 50.0, 20.0]], pool: pool),
+        Arrow::ListArray.from_float64_lists([[10.0, 10.0, 10.0]], pool: pool),
+        Arrow::ListArray.from_float64_lists([[] of Float64], pool: pool),
+      ] of Arrow::ColumnArray)
       htbl = session.register_batches("hists", h_schema, [hb])
       begin
         res = session.collect(session.sql(<<-SQL))
@@ -113,8 +113,8 @@ describe "Querious::Functions Observability Time-Series & Safe Regex" do
           FROM hists
         SQL
         begin
-          res[0]["hq"].as(Querious::Columnar::Float64Array)[0].not_nil!.should be_close(0.7, 1e-9)
-          res[0]["ehq"].as(Querious::Columnar::Float64Array)[0].not_nil!.should be_close(3.0, 1e-9)
+          res[0]["hq"].as(Arrow::Float64Array)[0].not_nil!.should be_close(0.7, 1e-9)
+          res[0]["ehq"].as(Arrow::Float64Array)[0].not_nil!.should be_close(3.0, 1e-9)
         ensure
           res.each(&.release)
         end
@@ -144,21 +144,21 @@ describe "Querious::Functions Observability Time-Series & Safe Regex" do
       g_locf.values.should eq([nil, 10.0, 10.0, 30.0, 30.0, 50.0])
 
       # SQL UDF verification
-      schema = Querious::Columnar::Schema.new([
-        Querious::Columnar::Field.new("ts_arr", Querious::Columnar::DataType.list(Querious::Columnar::DataType.int64), nullable: false),
-        Querious::Columnar::Field.new("val_arr", Querious::Columnar::DataType.list(Querious::Columnar::DataType.float64), nullable: false),
+      schema = Arrow::Schema.new([
+        Arrow::Field.new("ts_arr", Arrow::DataType.list(Arrow::DataType.int64), nullable: false),
+        Arrow::Field.new("val_arr", Arrow::DataType.list(Arrow::DataType.float64), nullable: false),
       ])
-      b = Querious::Columnar::RecordBatch.new(schema, [
-        Querious::Columnar::ListArray.from_int64_lists([ts], pool: pool),
-        Querious::Columnar::ListArray.from_float64_lists([[10.0, 30.0, 50.0]], pool: pool),
-      ] of Querious::Columnar::ColumnArray)
+      b = Arrow::RecordBatch.new(schema, [
+        Arrow::ListArray.from_int64_lists([ts], pool: pool),
+        Arrow::ListArray.from_float64_lists([[10.0, 30.0, 50.0]], pool: pool),
+      ] of Arrow::ColumnArray)
       tbl = session.register_batches("ts_data", schema, [b])
       begin
         res = session.collect(session.sql("SELECT time_bucket_gapfill(ts_arr, val_arr, 100, 500, 100, 'locf') AS filled FROM ts_data"))
         begin
-          la = res[0]["filled"].as(Querious::Columnar::ListArray)
+          la = res[0]["filled"].as(Arrow::ListArray)
           la.list_length(0).should eq(5)
-          slice = la.list_slice(0).as(Querious::Columnar::Float64Array)
+          slice = la.list_slice(0).as(Arrow::Float64Array)
           begin
             slice.to_a.should eq([10.0, 10.0, 30.0, 30.0, 50.0])
           ensure
@@ -202,7 +202,7 @@ describe "Querious::Functions Observability Time-Series & Safe Regex" do
       # SQL UDF invocation
       res = session.collect(session.sql("SELECT safe_regexp_match('err-503', '^err-[0-9]+$') AS matched"))
       begin
-        res[0]["matched"].as(Querious::Columnar::BooleanArray)[0].should eq(true)
+        res[0]["matched"].as(Arrow::BooleanArray)[0].should eq(true)
       ensure
         res.each(&.release)
       end

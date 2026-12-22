@@ -1,6 +1,6 @@
 require "json"
 require "querious-engine"
-require "querious-variant"
+require "./variant"
 require "./helpers"
 require "./math_functions"
 require "./string_functions"
@@ -304,6 +304,34 @@ module Querious
 
       def initialize(@key : String? = nil, @index : Int32? = nil)
         @key_bytes = @key.try(&.to_slice)
+      end
+    end
+
+    private struct ParsedJsonPath
+      getter steps : Array(JsonPathStep)
+      getter literal_fallback : Array(JsonPathStep)?
+
+      def initialize(@steps : Array(JsonPathStep), @literal_fallback : Array(JsonPathStep)? = nil)
+      end
+    end
+
+    private def self.parse_json_path_spec(path : String) : ParsedJsonPath
+      steps = parse_json_path(path)
+      fallback = if steps.size > 1 && !path.starts_with?('$') && !path.includes?('[')
+                   [JsonPathStep.new(key: path)]
+                 end
+      ParsedJsonPath.new(steps, fallback)
+    end
+
+    @[AlwaysInline]
+    private def self.extract_json_slice(doc_bytes : Bytes, spec : ParsedJsonPath) : Bytes?
+      if s = fast_json_extract_slice(doc_bytes, spec.steps)
+        return s
+      end
+      if fb = spec.literal_fallback
+        fast_json_extract_slice(doc_bytes, fb)
+      else
+        nil
       end
     end
 
@@ -829,13 +857,13 @@ module Querious
 
     # Zero-copy helper to read UTF-8 JSON bytes for row `i` without allocating `String`.
     @[AlwaysInline]
-    private def self.read_json_bytes(arr : Columnar::ColumnArray, row : Int32) : Bytes?
+    private def self.read_json_bytes(arr : Arrow::ColumnArray, row : Int32) : Bytes?
       arr, row = unwrap_row(arr, row)
-      return nil if arr.is_a?(Columnar::NullColumnArray) || arr.null?(row)
+      return nil if arr.is_a?(Arrow::NullColumnArray) || arr.null?(row)
       case arr
-      when Columnar::Utf8ViewArray
+      when Arrow::Utf8ViewArray
         arr.raw_bytes(row)
-      when Columnar::DictionaryArray
+      when Arrow::DictionaryArray
         arr.value_string_at?(row).try(&.to_slice)
       else
         raise TypeError.new("Expected Utf8ViewArray, got #{arr.data_type}")
@@ -843,11 +871,11 @@ module Querious
     end
 
     # Resolves constant vs per-row JSON path arguments once before the row loop.
-    private def self.resolve_constant_json_path(path_arg : Columnar::ColumnArray) : {Bool, Array(JsonPathStep)?}
-      if path_arg.is_a?(Columnar::ConstantArray)
+    private def self.resolve_constant_json_path(path_arg : Arrow::ColumnArray) : {Bool, ParsedJsonPath?}
+      if path_arg.is_a?(Arrow::ConstantArray)
         p = read_string(path_arg, 0)
-        {true, p ? parse_json_path(p) : nil}
-      elsif path_arg.is_a?(Columnar::NullColumnArray)
+        {true, p ? parse_json_path_spec(p) : nil}
+      elsif path_arg.is_a?(Arrow::NullColumnArray)
         {true, nil}
       else
         {false, nil}
@@ -865,25 +893,25 @@ module Querious
       register_nested_functions(session)
       register_crypto_functions(session)
       register_observability_functions(session)
-      Querious::Variant::VariantFunctions.register_all(session)
+      register_variant_functions(session)
     end
 
     # ------------------------------------------------------------------
     # JSON Functions (Zero-DOM Streaming UTF-8 Byte Navigator)
     # ------------------------------------------------------------------
     private def self.register_json_functions(session : Session) : Nil
-      session.register_udf("json_get", Columnar::DataType.utf8_view) do |args, pool|
+      session.register_udf("json_get", Arrow::DataType.utf8_view) do |args, pool|
         raise ArgumentError.new("json_get expects 2 arguments (json_str, path)") unless args.size == 2
         doc_arg = args[0]
         path_arg = args[1]
         len = doc_arg.length
-        builder = Columnar::Utf8ViewArrayBuilder.new(len, pool: pool)
-        const_path, const_steps = resolve_constant_json_path(path_arg)
+        builder = Arrow::Utf8ViewArrayBuilder.new(len, pool: pool)
+        const_path, const_spec = resolve_constant_json_path(path_arg)
         last_path : String? = nil
-        cached_steps = const_steps || [] of JsonPathStep
-        fast_doc = doc_arg.is_a?(Columnar::Utf8ViewArray) ? doc_arg : nil
+        cached_spec = const_spec || ParsedJsonPath.new([] of JsonPathStep)
+        fast_doc = doc_arg.is_a?(Arrow::Utf8ViewArray) ? doc_arg : nil
         begin
-          if const_path && const_steps.nil?
+          if const_path && const_spec.nil?
             len.times { builder.append_null }
           else
             len.times do |i|
@@ -904,11 +932,11 @@ module Querious
                 end
                 if path != last_path
                   last_path = path
-                  cached_steps = parse_json_path(path)
+                  cached_spec = parse_json_path_spec(path)
                 end
               end
 
-              if slice = fast_json_extract_slice(doc_bytes, cached_steps)
+              if slice = extract_json_slice(doc_bytes, cached_spec)
                 b0 = slice[0]
                 if b0 == 0x22_u8 # '"'
                   if json_bytes_has_escape?(slice[1, slice.size - 2])
@@ -951,18 +979,18 @@ module Querious
         end
       end
 
-      session.register_udf("json_get_str", Columnar::DataType.utf8_view) do |args, pool|
+      session.register_udf("json_get_str", Arrow::DataType.utf8_view) do |args, pool|
         raise ArgumentError.new("json_get_str expects 2 arguments (json_str, path)") unless args.size == 2
         doc_arg = args[0]
         path_arg = args[1]
         len = doc_arg.length
-        builder = Columnar::Utf8ViewArrayBuilder.new(len, pool: pool)
-        const_path, const_steps = resolve_constant_json_path(path_arg)
+        builder = Arrow::Utf8ViewArrayBuilder.new(len, pool: pool)
+        const_path, const_spec = resolve_constant_json_path(path_arg)
         last_path : String? = nil
-        cached_steps = const_steps || [] of JsonPathStep
-        fast_doc = doc_arg.is_a?(Columnar::Utf8ViewArray) ? doc_arg : nil
+        cached_spec = const_spec || ParsedJsonPath.new([] of JsonPathStep)
+        fast_doc = doc_arg.is_a?(Arrow::Utf8ViewArray) ? doc_arg : nil
         begin
-          if const_path && const_steps.nil?
+          if const_path && const_spec.nil?
             len.times { builder.append_null }
           else
             len.times do |i|
@@ -983,11 +1011,11 @@ module Querious
                 end
                 if path != last_path
                   last_path = path
-                  cached_steps = parse_json_path(path)
+                  cached_spec = parse_json_path_spec(path)
                 end
               end
 
-              if slice = fast_json_extract_slice(doc_bytes, cached_steps)
+              if slice = extract_json_slice(doc_bytes, cached_spec)
                 b0 = slice[0]
                 if b0 == 0x22_u8 # '"'
                   inner = slice[1, slice.size - 2]
@@ -1027,18 +1055,18 @@ module Querious
         end
       end
 
-      session.register_udf("json_get_int", Columnar::DataType.int64) do |args, pool|
+      session.register_udf("json_get_int", Arrow::DataType.int64) do |args, pool|
         raise ArgumentError.new("json_get_int expects 2 arguments (json_str, path)") unless args.size == 2
         doc_arg = args[0]
         path_arg = args[1]
         len = doc_arg.length
-        builder = Columnar::PrimitiveArrayBuilder(Int64).new(len, pool: pool)
-        const_path, const_steps = resolve_constant_json_path(path_arg)
+        builder = Arrow::PrimitiveArrayBuilder(Int64).new(len, pool: pool)
+        const_path, const_spec = resolve_constant_json_path(path_arg)
         last_path : String? = nil
-        cached_steps = const_steps || [] of JsonPathStep
-        fast_doc = doc_arg.is_a?(Columnar::Utf8ViewArray) ? doc_arg : nil
+        cached_spec = const_spec || ParsedJsonPath.new([] of JsonPathStep)
+        fast_doc = doc_arg.is_a?(Arrow::Utf8ViewArray) ? doc_arg : nil
         begin
-          if const_path && const_steps.nil?
+          if const_path && const_spec.nil?
             len.times { builder.append_null }
           else
             len.times do |i|
@@ -1059,11 +1087,11 @@ module Querious
                 end
                 if path != last_path
                   last_path = path
-                  cached_steps = parse_json_path(path)
+                  cached_spec = parse_json_path_spec(path)
                 end
               end
 
-              if slice = fast_json_extract_slice(doc_bytes, cached_steps)
+              if slice = extract_json_slice(doc_bytes, cached_spec)
                 b0 = slice[0]
                 if b0 == 0x2D_u8 || (b0 >= 0x30_u8 && b0 <= 0x39_u8)
                   if v = parse_i64_ascii_bytes(slice)
@@ -1100,18 +1128,18 @@ module Querious
         end
       end
 
-      session.register_udf("json_get_float", Columnar::DataType.float64) do |args, pool|
+      session.register_udf("json_get_float", Arrow::DataType.float64) do |args, pool|
         raise ArgumentError.new("json_get_float expects 2 arguments (json_str, path)") unless args.size == 2
         doc_arg = args[0]
         path_arg = args[1]
         len = doc_arg.length
-        builder = Columnar::PrimitiveArrayBuilder(Float64).new(len, pool: pool)
-        const_path, const_steps = resolve_constant_json_path(path_arg)
+        builder = Arrow::PrimitiveArrayBuilder(Float64).new(len, pool: pool)
+        const_path, const_spec = resolve_constant_json_path(path_arg)
         last_path : String? = nil
-        cached_steps = const_steps || [] of JsonPathStep
-        fast_doc = doc_arg.is_a?(Columnar::Utf8ViewArray) ? doc_arg : nil
+        cached_spec = const_spec || ParsedJsonPath.new([] of JsonPathStep)
+        fast_doc = doc_arg.is_a?(Arrow::Utf8ViewArray) ? doc_arg : nil
         begin
-          if const_path && const_steps.nil?
+          if const_path && const_spec.nil?
             len.times { builder.append_null }
           else
             len.times do |i|
@@ -1132,11 +1160,11 @@ module Querious
                 end
                 if path != last_path
                   last_path = path
-                  cached_steps = parse_json_path(path)
+                  cached_spec = parse_json_path_spec(path)
                 end
               end
 
-              if slice = fast_json_extract_slice(doc_bytes, cached_steps)
+              if slice = extract_json_slice(doc_bytes, cached_spec)
                 b0 = slice[0]
                 if b0 == 0x2D_u8 || (b0 >= 0x30_u8 && b0 <= 0x39_u8)
                   if f = parse_f64_ascii_bytes(slice)
@@ -1171,18 +1199,18 @@ module Querious
         end
       end
 
-      session.register_udf("json_get_bool", Columnar::DataType.boolean) do |args, pool|
+      session.register_udf("json_get_bool", Arrow::DataType.boolean) do |args, pool|
         raise ArgumentError.new("json_get_bool expects 2 arguments (json_str, path)") unless args.size == 2
         doc_arg = args[0]
         path_arg = args[1]
         len = doc_arg.length
-        builder = Columnar::BooleanArrayBuilder.new(len, pool: pool)
-        const_path, const_steps = resolve_constant_json_path(path_arg)
+        builder = Arrow::BooleanArrayBuilder.new(len, pool: pool)
+        const_path, const_spec = resolve_constant_json_path(path_arg)
         last_path : String? = nil
-        cached_steps = const_steps || [] of JsonPathStep
-        fast_doc = doc_arg.is_a?(Columnar::Utf8ViewArray) ? doc_arg : nil
+        cached_spec = const_spec || ParsedJsonPath.new([] of JsonPathStep)
+        fast_doc = doc_arg.is_a?(Arrow::Utf8ViewArray) ? doc_arg : nil
         begin
-          if const_path && const_steps.nil?
+          if const_path && const_spec.nil?
             len.times { builder.append_null }
           else
             len.times do |i|
@@ -1203,11 +1231,11 @@ module Querious
                 end
                 if path != last_path
                   last_path = path
-                  cached_steps = parse_json_path(path)
+                  cached_spec = parse_json_path_spec(path)
                 end
               end
 
-              if slice = fast_json_extract_slice(doc_bytes, cached_steps)
+              if slice = extract_json_slice(doc_bytes, cached_spec)
                 b0 = slice[0]
                 if b0 == 0x74_u8 # 't'
                   builder.append(true)
@@ -1237,18 +1265,18 @@ module Querious
         end
       end
 
-      session.register_udf("json_length", Columnar::DataType.int64) do |args, pool|
+      session.register_udf("json_length", Arrow::DataType.int64) do |args, pool|
         raise ArgumentError.new("json_length expects 1 or 2 arguments") unless args.size == 1 || args.size == 2
         doc_arg = args[0]
         len = doc_arg.length
-        builder = Columnar::PrimitiveArrayBuilder(Int64).new(len, pool: pool)
+        builder = Arrow::PrimitiveArrayBuilder(Int64).new(len, pool: pool)
         has_path = args.size == 2
-        const_path, const_steps = has_path ? resolve_constant_json_path(args[1]) : {true, [] of JsonPathStep}
+        const_path, const_spec = has_path ? resolve_constant_json_path(args[1]) : {true, ParsedJsonPath.new([] of JsonPathStep)}
         last_path : String? = nil
-        cached_steps = const_steps || [] of JsonPathStep
-        fast_doc = doc_arg.is_a?(Columnar::Utf8ViewArray) ? doc_arg : nil
+        cached_spec = const_spec || ParsedJsonPath.new([] of JsonPathStep)
+        fast_doc = doc_arg.is_a?(Arrow::Utf8ViewArray) ? doc_arg : nil
         begin
-          if has_path && const_path && const_steps.nil?
+          if has_path && const_path && const_spec.nil?
             len.times { builder.append_null }
           else
             len.times do |i|
@@ -1270,10 +1298,10 @@ module Querious
                            end
                            if path != last_path
                              last_path = path
-                             cached_steps = parse_json_path(path)
+                             cached_spec = parse_json_path_spec(path)
                            end
                          end
-                         fast_json_extract_slice(doc_bytes, cached_steps)
+                         extract_json_slice(doc_bytes, cached_spec)
                        else
                          doc_bytes
                        end
@@ -1291,19 +1319,19 @@ module Querious
         end
       end
 
-      session.register_udf("json_keys", Columnar::DataType.utf8_view) do |args, pool|
+      session.register_udf("json_keys", Arrow::DataType.utf8_view) do |args, pool|
         raise ArgumentError.new("json_keys expects 1 or 2 arguments") unless args.size == 1 || args.size == 2
         doc_arg = args[0]
         len = doc_arg.length
-        builder = Columnar::Utf8ViewArrayBuilder.new(len, pool: pool)
+        builder = Arrow::Utf8ViewArrayBuilder.new(len, pool: pool)
         has_path = args.size == 2
-        const_path, const_steps = has_path ? resolve_constant_json_path(args[1]) : {true, [] of JsonPathStep}
+        const_path, const_spec = has_path ? resolve_constant_json_path(args[1]) : {true, ParsedJsonPath.new([] of JsonPathStep)}
         last_path : String? = nil
-        cached_steps = const_steps || [] of JsonPathStep
-        fast_doc = doc_arg.is_a?(Columnar::Utf8ViewArray) ? doc_arg : nil
+        cached_spec = const_spec || ParsedJsonPath.new([] of JsonPathStep)
+        fast_doc = doc_arg.is_a?(Arrow::Utf8ViewArray) ? doc_arg : nil
         key_io = IO::Memory.new(128)
         begin
-          if has_path && const_path && const_steps.nil?
+          if has_path && const_path && const_spec.nil?
             len.times { builder.append_null }
           else
             len.times do |i|
@@ -1325,10 +1353,10 @@ module Querious
                            end
                            if path != last_path
                              last_path = path
-                             cached_steps = parse_json_path(path)
+                             cached_spec = parse_json_path_spec(path)
                            end
                          end
-                         fast_json_extract_slice(doc_bytes, cached_steps)
+                         extract_json_slice(doc_bytes, cached_spec)
                        else
                          doc_bytes
                        end
