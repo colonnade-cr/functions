@@ -6,11 +6,29 @@ module Querious
     # Observability Time-Series Functions (PromQL & OpenTelemetry)
     # ------------------------------------------------------------------
 
+    # Fill policy used by `Functions.time_bucket_gapfill` for missing time buckets.
+    #
+    # ```
+    # strategy = Querious::Functions::GapfillStrategy.parse("locf")
+    # series = Querious::Functions.time_bucket_gapfill(
+    #   [0_i64, 20_i64],
+    #   [1.0_f64.as(Float64?), 3.0_f64.as(Float64?)],
+    #   0_i64,
+    #   20_i64,
+    #   10_i64,
+    #   strategy,
+    # )
+    # series.values # => [1.0, 1.0, 3.0]
+    # ```
     enum GapfillStrategy : UInt8
+      # Emit `nil` (`NULL`) for missing buckets.
       Null
+      # Emit `0.0` for missing buckets.
       Zero
+      # Last Observation Carried Forward (`locf` / `ffill`).
       Locf
 
+      # Parses `"null"`/`"none"`, `"zero"`/`"0"`, or `"locf"`/`"carry"`/`"ffill"`.
       def self.parse(s : String) : GapfillStrategy
         case s.strip.downcase
         when "null", "none" then Null
@@ -23,8 +41,12 @@ module Querious
       end
     end
 
+    # Result of `Functions.time_bucket_gapfill` holding aligned bucket
+    # timestamps and gap-filled nullable values.
     struct GapfillSeries
+      # Regular bucket start timestamps in nanoseconds.
       getter timestamps : Array(Int64)
+      # Gap-filled values corresponding element-for-element to `#timestamps`.
       getter values : Array(Float64?)
 
       def initialize(@timestamps : Array(Int64), @values : Array(Float64?))

@@ -3,7 +3,8 @@ require "querious-engine"
 
 module Querious
   module Functions
-    # Registers vectorized SQL Variant UDFs on a `Querious::Session`:
+    # Registers the 9 vectorized binary Variant SQL UDFs (backed by `arrow-variant`)
+    # on `session`:
     # - `to_variant(json_str)` -> `BinaryView`
     # - `variant_get(v, path)` -> `BinaryView`
     # - `variant_get_str(v, path)` -> `Utf8View`
@@ -13,13 +14,23 @@ module Querious
     # - `variant_type(v [, path])` -> `Utf8View`
     # - `variant_to_json(v)` -> `Utf8View`
     # - `is_variant_null(v [, path])` -> `Boolean`
+    #
+    # ```
+    # session = Querious::Session.new
+    # Querious::Functions.register_variant_functions(session)
+    # sql = "SELECT variant_get_str(to_variant('{\"env\":\"prod\"}'), '$.env') AS env"
+    # batches = session.collect(session.sql(sql))
+    # batches.each(&.release)
+    # ```
     def self.register_variant_functions(session : Session) : Nil
       VariantFunctions.register_all(session)
     end
 
+    # Vectorized SQL UDF registrations for binary semi-structured `Arrow::Variant` values.
     module VariantFunctions
       extend self
 
+      # Registers all 9 Variant SQL UDFs on `session`.
       def register_all(session : ::Querious::Session) : Nil
         register_to_variant(session)
         register_variant_get(session)

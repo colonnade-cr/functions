@@ -10,12 +10,29 @@ require "./crypto_functions"
 require "./observability"
 
 module Querious
-  # Standard SQL, JSON, String, Date/Time, Math, Nested (Array/List/Struct/Map),
+  # Standard SQL, JSON, Variant, String, Date/Time, Math, Nested (Array/List/Struct/Map),
   # Crypto/Hash, Observability, and Streaming Approximate Sketch library for Querious.
+  #
+  # Call `Session#register_builtin_functions` (or `Functions.register_all(session)`)
+  # to wire every vectorized SQL UDF into a `Querious::Session`.
+  #
+  # ```
+  # require "querious-functions"
+  #
+  # session = Querious::Session.new
+  # Querious::Functions.register_all(session)
+  # batches = session.collect(session.sql("SELECT json_get_int('{\"a\":7}', '$.a') AS a"))
+  # batches.each(&.release)
+  # ```
   module Functions
-    # ------------------------------------------------------------------
-    # Streaming Approximate Sketches: HyperLogLog (p = 12, 4096 registers)
-    # ------------------------------------------------------------------
+    # Streaming approximate distinct-count sketch (HyperLogLog, precision `p = 12`,
+    # 4096 registers) using the Ertl (2017) unbiased cardinality estimator.
+    #
+    # ```
+    # hll = Querious::Functions::HyperLogLog.new
+    # 1_000.times { |i| hll.add("user-#{i}") }
+    # puts hll.estimate.round
+    # ```
     class HyperLogLog
       PRECISION = 12
       REGISTERS = 1 << PRECISION # 4096
@@ -125,14 +142,22 @@ module Querious
       end
     end
 
-    # ------------------------------------------------------------------
-    # Streaming Approximate Sketches: Merging Centroid T-Digest
-    # ------------------------------------------------------------------
+    # Streaming approximate quantile sketch based on a merging-centroid T-Digest.
+    #
+    # ```
+    # td = Querious::Functions::TDigest.new(compression: 100.0)
+    # (1..1_000).each { |v| td.add(v.to_f64) }
+    # puts "p95=#{td.quantile(0.95)}"
+    # ```
     class TDigest
+      # Weighted mean cluster inside a `TDigest` sketch.
       struct Centroid
+        # Arithmetic mean of values merged into this centroid.
         property mean : Float64
+        # Total weight (sample count) represented by this centroid.
         property weight : Float64
 
+        # Creates a centroid with `mean` and `weight` (default `1.0`).
         def initialize(@mean : Float64, @weight : Float64 = 1.0)
         end
       end
@@ -882,9 +907,8 @@ module Querious
       end
     end
 
-    # ------------------------------------------------------------------
-    # Registration of All Vectorized Built-in Functions
-    # ------------------------------------------------------------------
+    # Registers all vectorized built-in SQL UDFs (JSON, string, date/time, math,
+    # nested, crypto/hash, observability, and Variant) on `session`.
     def self.register_all(session : Session) : Nil
       register_json_functions(session)
       register_string_functions(session)
