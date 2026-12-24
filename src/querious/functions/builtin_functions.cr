@@ -34,17 +34,24 @@ module Querious
     # puts hll.estimate.round
     # ```
     class HyperLogLog
+      # Register-index bit precision `p` (`12`, yielding `4096` registers).
       PRECISION = 12
+      # Total number of 8-bit HyperLogLog registers (`1 << PRECISION`, i.e. `4096`).
       REGISTERS = 1 << PRECISION # 4096
-      Q_BITS    = 64 - PRECISION # 52
+      # Remaining hash bits after the register index (`64 - PRECISION`, i.e. `52`).
+      Q_BITS = 64 - PRECISION # 52
+      # Asymptotic HyperLogLog bias-correction constant (`0.5 / ln(2)`).
       ALPHA_INF = 0.5 / Math.log(2.0)
 
+      # Raw slice of `REGISTERS` 8-bit maximum leading-zero counts.
       getter registers : Slice(UInt8)
 
+      # Allocates an empty `HyperLogLog` sketch with all registers zeroed.
       def initialize
         @registers = Slice(UInt8).new(REGISTERS, 0_u8)
       end
 
+      # Records a pre-computed 64-bit `hash` value into the sketch.
       def add_hash(hash : UInt64) : Nil
         idx = (hash >> (64 - PRECISION)).to_i32
         # Place a sentinel 1-bit after the 52 remaining bits so rho <= 53
@@ -53,33 +60,40 @@ module Querious
         @registers[idx] = rho if rho > @registers[idx]
       end
 
+      # Hashes and inserts a `String` value into the sketch.
       def add(value : String) : Nil
         add_hash(Functions.xxhash64(value.to_slice))
       end
 
+      # Hashes and inserts a raw `Bytes` slice into the sketch.
       def add(value : Bytes) : Nil
         add_hash(Functions.xxhash64(value))
       end
 
+      # Hashes and inserts an `Int64` value into the sketch.
       def add(value : Int64) : Nil
         v = value
         add_hash(Functions.xxhash64(Bytes.new(pointerof(v).as(Pointer(UInt8)), sizeof(Int64))))
       end
 
+      # Hashes and inserts an `Int32` value (widened to `Int64`) into the sketch.
       def add(value : Int32) : Nil
         add(value.to_i64)
       end
 
+      # Hashes and inserts a `UInt64` value into the sketch.
       def add(value : UInt64) : Nil
         v = value
         add_hash(Functions.xxhash64(Bytes.new(pointerof(v).as(Pointer(UInt8)), sizeof(UInt64))))
       end
 
+      # Hashes and inserts a `Float64` value into the sketch.
       def add(value : Float64) : Nil
         v = value
         add_hash(Functions.xxhash64(Bytes.new(pointerof(v).as(Pointer(UInt8)), sizeof(Float64))))
       end
 
+      # Merges `other` into `self` by taking the element-wise maximum of registers and returns `self`.
       def merge(other : HyperLogLog) : self
         other_regs = other.registers
         REGISTERS.times do |i|
@@ -109,6 +123,7 @@ module Querious
         ALPHA_INF * m * m / z
       end
 
+      # Resets all HyperLogLog registers back to `0` so the sketch can be reused.
       def reset : Nil
         @registers.fill(0_u8)
       end
@@ -162,8 +177,11 @@ module Querious
         end
       end
 
+      # Compression parameter controlling accuracy vs. centroid count (higher is more accurate).
       getter compression : Float64
+      # Minimum finite sample value observed so far (`Float64::INFINITY` when empty).
       getter min : Float64 = Float64::INFINITY
+      # Maximum finite sample value observed so far (`-Float64::INFINITY` when empty).
       getter max : Float64 = -Float64::INFINITY
 
       @centroids : Array(Centroid)
@@ -171,6 +189,7 @@ module Querious
       @total_weight : Float64 = 0.0
       @max_buffer_size : Int32
 
+      # Creates a new `TDigest` sketch with the given `compression` factor (must be `> 0.0`).
       def initialize(@compression : Float64 = 100.0)
         raise ArgumentError.new("TDigest compression must be > 0") if @compression <= 0.0
         @centroids = [] of Centroid
@@ -178,14 +197,17 @@ module Querious
         @max_buffer_size = Math.max(500, (@compression * 5.0).to_i32)
       end
 
+      # Returns the total accumulated sample weight added to this digest.
       def count : Float64
         @total_weight
       end
 
+      # Returns `true` if no samples have been added to this digest.
       def empty? : Bool
         @total_weight == 0.0
       end
 
+      # Inserts a `Float64` `value` with optional positive `weight` (ignores `NaN` and non-positive weights).
       def add(value : Float64, weight : Float64 = 1.0) : Nil
         return if value.nan? || weight <= 0.0
         @min = value if value < @min
@@ -195,10 +217,12 @@ module Querious
         compress! if @buffer.size >= @max_buffer_size
       end
 
+      # Inserts an integer `value` with optional positive `weight`.
       def add(value : Int64 | Int32, weight : Float64 = 1.0) : Nil
         add(value.to_f64, weight)
       end
 
+      # Merges all centroids from `other` into `self`, compresses the result, and returns `self`.
       def merge(other : TDigest) : self
         return self if other.empty?
         other.compress!
@@ -212,6 +236,7 @@ module Querious
         self
       end
 
+      # Flushes buffered samples into sorted, scale-bounded centroids.
       def compress! : Nil
         return if @buffer.empty?
 
@@ -255,6 +280,7 @@ module Querious
         @centroids << Centroid.new(cur_mean, cur_weight)
       end
 
+      # Estimates the value at quantile `q` in `[0.0, 1.0]` (returns `Float64::NAN` if empty).
       def quantile(q : Float64) : Float64
         compress!
         return Float64::NAN if @centroids.empty?
@@ -294,6 +320,7 @@ module Querious
         last.mean
       end
 
+      # Clears all centroids, buffered samples, and min/max bounds so the digest can be reused.
       def reset : Nil
         @centroids.clear
         @buffer.clear
@@ -302,6 +329,7 @@ module Querious
         @max = -Float64::INFINITY
       end
 
+      # :nodoc:
       protected def centroids_internal : Array(Centroid)
         @centroids
       end

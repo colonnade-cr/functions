@@ -334,7 +334,9 @@ module Querious
     end
   end
 
+  # Compatibility namespace re-exporting semi-structured `Variant` SQL helpers.
   module Variant
+    # Alias for `Querious::Functions::VariantFunctions`.
     alias VariantFunctions = Functions::VariantFunctions
   end
 end

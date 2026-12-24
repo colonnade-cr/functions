@@ -2,12 +2,21 @@ require "querious-engine"
 
 module Querious
   module Functions
-    # ------------------------------------------------------------------
-    # Dynamic-return-type ScalarUDF helper (for polymorphic ops)
-    # ------------------------------------------------------------------
+    # Polymorphic `ScalarUDF` implementation whose return `Arrow::DataType` is
+    # computed dynamically from the input argument types or logical expressions.
+    #
+    # ```
+    # udf = Querious::Functions::DynamicScalarUDF.new(
+    #   "identity_val",
+    #   ->(types : Array(Arrow::DataType)) { types[0] },
+    # ) do |args, _pool|
+    #   args[0].retain
+    # end
+    # ```
     class DynamicScalarUDF
       include ScalarUDF
 
+      # Registered SQL function name.
       getter name : String
 
       @return_type_fn : Proc(Array(Arrow::DataType), Arrow::DataType)
@@ -15,6 +24,8 @@ module Querious
       @nullable : Bool
       @fn : Proc(Array(Arrow::ColumnArray), Arrow::MemoryPool, Arrow::ColumnArray)
 
+      # Creates a dynamic scalar UDF with `name`, a `return_type_fn` resolver,
+      # optional expression-aware `args_return_type_fn`, and evaluation `&block`.
       def initialize(
         @name : String,
         @return_type_fn : Proc(Array(Arrow::DataType), Arrow::DataType),
@@ -25,10 +36,12 @@ module Querious
         @fn = block
       end
 
+      # Resolves the output `Arrow::DataType` from `arg_types`.
       def return_type(arg_types : Array(Arrow::DataType)) : Arrow::DataType
         @return_type_fn.call(arg_types)
       end
 
+      # Resolves the output `Arrow::DataType` using full `LogicalExpr` arguments and input `schema`.
       def return_type_for_args(args : Array(LogicalExpr), schema : Arrow::Schema) : Arrow::DataType
         if fn = @args_return_type_fn
           fn.call(args, schema)
@@ -37,10 +50,12 @@ module Querious
         end
       end
 
+      # Returns whether the UDF can produce SQL `NULL` values for `arg_nullables`.
       def nullable?(arg_nullables : Array(Bool)) : Bool
         @nullable
       end
 
+      # Evaluates the UDF over columnar `args`, allocating result buffers from `pool`.
       def invoke(
         args : Array(Arrow::ColumnArray),
         pool : Arrow::MemoryPool,

@@ -49,6 +49,7 @@ module Querious
       # Gap-filled values corresponding element-for-element to `#timestamps`.
       getter values : Array(Float64?)
 
+      # Creates a `GapfillSeries` pairing aligned bucket `timestamps` with gap-filled `values`.
       def initialize(@timestamps : Array(Int64), @values : Array(Float64?))
       end
     end
@@ -315,12 +316,12 @@ module Querious
       GapfillSeries.new(out_ts, out_vals)
     end
 
-    # ------------------------------------------------------------------
-    # ReDoS-Guarded Safe Regular Expression Engine
-    # ------------------------------------------------------------------
-    DEFAULT_MAX_REGEX_PATTERN_LEN =  1_024
-    DEFAULT_MAX_REGEX_INPUT_LEN   = 65_536
-    DEFAULT_MAX_REGEX_REPEAT      =    100
+    # Default maximum regex pattern byte length accepted by ReDoS-guarded regex helpers (`1_024` bytes).
+    DEFAULT_MAX_REGEX_PATTERN_LEN = 1_024
+    # Default maximum input string byte length accepted by ReDoS-guarded regex helpers (`65_536` bytes).
+    DEFAULT_MAX_REGEX_INPUT_LEN = 65_536
+    # Default maximum bounded quantifier repetition count `{n,m}` permitted by `validate_safe_regex!` (`100`).
+    DEFAULT_MAX_REGEX_REPEAT = 100
 
     # Validates that `pattern` is free of common catastrophic-backtracking (ReDoS)
     # constructs: oversized patterns, backreferences, huge bounded repetitions,
