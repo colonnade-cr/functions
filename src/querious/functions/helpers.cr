@@ -92,6 +92,14 @@ module Querious
       end
     end
 
+    # Like `read_string`, but without copying the string.
+    private def self.read_string_bytes(arr : Arrow::ColumnArray, row : Int32) : Bytes?
+      arr, row = unwrap_row(arr, row)
+      return nil if arr.is_a?(Arrow::NullColumnArray) || arr.null?(row)
+      return arr.raw_bytes(row) if arr.is_a?(Arrow::Utf8ViewArray)
+      read_string(arr, row).try(&.to_slice)
+    end
+
     private def self.read_bytes(arr : Arrow::ColumnArray, row : Int32) : Bytes?
       arr, row = unwrap_row(arr, row)
       return nil if arr.is_a?(Arrow::NullColumnArray) || arr.null?(row)

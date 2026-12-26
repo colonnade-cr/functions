@@ -17,4 +17,4 @@ dependencies:
     branch: main
   arrow-variant:
     github: arrow-cr/arrow-variant
-    branch: main
+    version: ~> 1.0.0
