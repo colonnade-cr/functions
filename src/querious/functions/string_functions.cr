@@ -187,6 +187,73 @@ module Querious
       chars
     end
 
+    # Returns the `count` characters of `text` after the first `start`, or fewer
+    # if there are not as many.
+    private def self.character_range(text : Bytes, start : Int64, count : Int64) : Bytes
+      return Bytes.empty if count <= 0
+      if bytes_all_ascii?(text.to_unsafe, text.size)
+        return Bytes.empty if start >= text.size
+        return text[start.to_i32, Math.min(count, text.size - start).to_i32]
+      end
+      from = character_offset(text, 0, start)
+      text[from...character_offset(text, from, count)]
+    end
+
+    # Returns the position of the byte that is `count` characters after `offset`.
+    private def self.character_offset(text : Bytes, offset : Int32, count : Int64) : Int32
+      while offset < text.size
+        # All but the first byte of a character start with the bits 10.
+        if text.unsafe_fetch(offset) & 0xC0_u8 != 0x80_u8
+          return offset if count == 0
+          count -= 1
+        end
+        offset += 1
+      end
+      offset
+    end
+
+    # Builds an array from the bytes returned for each row, or `nil` for nulls.
+    private def self.build_strings(length : Int32, pool : Arrow::MemoryPool, & : Int32 -> Bytes?) : Arrow::ColumnArray
+      builder = Arrow::Utf8ViewArrayBuilder.new(length, pool: pool)
+      begin
+        length.times do |row|
+          bytes = yield row
+          bytes ? builder.append_bytes(bytes) : builder.append_null
+        end
+        builder.finish
+      rescue ex
+        builder.release
+        raise ex
+      end
+    end
+
+    # Builds an array from what is returned for the bytes of `args`, two strings.
+    private def self.compare_strings(args : Array(Arrow::ColumnArray), pool : Arrow::MemoryPool, & : Bytes, Bytes -> Bool) : Arrow::ColumnArray
+      builder = Arrow::BooleanArrayBuilder.new(args[0].length, pool: pool)
+      begin
+        args[0].length.times do |row|
+          a, b = read_string_bytes(args[0], row), read_string_bytes(args[1], row)
+          a && b ? builder.append(yield a, b) : builder.append_null
+        end
+        builder.finish
+      rescue ex
+        builder.release
+        raise ex
+      end
+    end
+
+    private def self.includes_bytes?(text : Bytes, part : Bytes) : Bool
+      return true if part.empty?
+      first = part[0]
+      last = text.size - part.size
+      from = 0
+      while from <= last && (at = text.index(first, from)) && at <= last
+        return true if text[at, part.size] == part
+        from = at + 1
+      end
+      false
+    end
+
     private def self.ascii_case_transform(
       arr : Arrow::Utf8ViewArray,
       pool : Arrow::MemoryPool,
@@ -492,48 +559,28 @@ module Querious
       # left(s, n)
       session.register_udf("left", Arrow::DataType.utf8_view) do |args, pool|
         raise ArgumentError.new("left expects 2 arguments (str, n)") unless args.size == 2
-        len = args[0].length
-        builder = Arrow::Utf8ViewArrayBuilder.new(len, pool: pool)
-        begin
-          len.times do |i|
-            s = read_string(args[0], i)
-            n = read_int64(args[1], i)
-            if s.nil? || n.nil?
-              builder.append_null
-            else
-              slen = s.size
-              take = n >= 0 ? Math.min(n.to_i32, slen) : Math.max(0, slen + n.to_i32)
-              builder.append(take <= 0 ? "" : s[0, take])
-            end
-          end
-          builder.finish
-        rescue ex
-          builder.release
-          raise ex
+        build_strings(args[0].length, pool) do |row|
+          text = read_string_bytes(args[0], row)
+          size = read_int64(args[1], row)
+          next nil if text.nil? || size.nil?
+          length = utf8_char_length(text.to_unsafe, text.size)
+          # Negative sizes leave out as many characters.
+          size = size < 0 ? Math.max(0_i64, length &+ size) : Math.min(size, length)
+          character_range(text, 0_i64, size)
         end
       end
 
       # right(s, n)
       session.register_udf("right", Arrow::DataType.utf8_view) do |args, pool|
         raise ArgumentError.new("right expects 2 arguments (str, n)") unless args.size == 2
-        len = args[0].length
-        builder = Arrow::Utf8ViewArrayBuilder.new(len, pool: pool)
-        begin
-          len.times do |i|
-            s = read_string(args[0], i)
-            n = read_int64(args[1], i)
-            if s.nil? || n.nil?
-              builder.append_null
-            else
-              slen = s.size
-              take = n >= 0 ? Math.min(n.to_i32, slen) : Math.max(0, slen + n.to_i32)
-              builder.append(take <= 0 ? "" : s[slen - take, take])
-            end
-          end
-          builder.finish
-        rescue ex
-          builder.release
-          raise ex
+        build_strings(args[0].length, pool) do |row|
+          text = read_string_bytes(args[0], row)
+          size = read_int64(args[1], row)
+          next nil if text.nil? || size.nil?
+          length = utf8_char_length(text.to_unsafe, text.size)
+          # Negative sizes leave out as many characters.
+          size = size < 0 ? Math.max(0_i64, length &+ size) : Math.min(size, length)
+          character_range(text, length - size, size)
         end
       end
 
@@ -661,67 +708,19 @@ module Querious
       # starts_with(s, prefix) -> Boolean
       session.register_udf("starts_with", Arrow::DataType.boolean) do |args, pool|
         raise ArgumentError.new("starts_with expects 2 arguments (str, prefix)") unless args.size == 2
-        len = args[0].length
-        builder = Arrow::BooleanArrayBuilder.new(len, pool: pool)
-        begin
-          len.times do |i|
-            s = read_string(args[0], i)
-            pfx = read_string(args[1], i)
-            if s.nil? || pfx.nil?
-              builder.append_null
-            else
-              builder.append(s.starts_with?(pfx))
-            end
-          end
-          builder.finish
-        rescue ex
-          builder.release
-          raise ex
-        end
+        compare_strings(args, pool) { |text, part| text.size >= part.size && text[0, part.size] == part }
       end
 
       # ends_with(s, suffix) -> Boolean
       session.register_udf("ends_with", Arrow::DataType.boolean) do |args, pool|
         raise ArgumentError.new("ends_with expects 2 arguments (str, suffix)") unless args.size == 2
-        len = args[0].length
-        builder = Arrow::BooleanArrayBuilder.new(len, pool: pool)
-        begin
-          len.times do |i|
-            s = read_string(args[0], i)
-            sfx = read_string(args[1], i)
-            if s.nil? || sfx.nil?
-              builder.append_null
-            else
-              builder.append(s.ends_with?(sfx))
-            end
-          end
-          builder.finish
-        rescue ex
-          builder.release
-          raise ex
-        end
+        compare_strings(args, pool) { |text, part| text.size >= part.size && text[text.size - part.size, part.size] == part }
       end
 
       # contains(s, sub) -> Boolean
       session.register_udf("contains", Arrow::DataType.boolean) do |args, pool|
         raise ArgumentError.new("contains expects 2 arguments (str, substr)") unless args.size == 2
-        len = args[0].length
-        builder = Arrow::BooleanArrayBuilder.new(len, pool: pool)
-        begin
-          len.times do |i|
-            s = read_string(args[0], i)
-            sub = read_string(args[1], i)
-            if s.nil? || sub.nil?
-              builder.append_null
-            else
-              builder.append(s.includes?(sub))
-            end
-          end
-          builder.finish
-        rescue ex
-          builder.release
-          raise ex
-        end
+        compare_strings(args, pool) { |text, part| includes_bytes?(text, part) }
       end
 
       # ascii(s) -> Int64 (Unicode code point of first character, or 0 for empty string)
@@ -830,49 +829,21 @@ module Querious
       # substr(s, start [, len]) / substring(s, start [, len])
       substr_fn = ->(args : Array(Arrow::ColumnArray), pool : Arrow::MemoryPool) : Arrow::ColumnArray do
         raise ArgumentError.new("substr expects 2 or 3 arguments") unless args.size == 2 || args.size == 3
-        len = args[0].length
-        builder = Arrow::Utf8ViewArrayBuilder.new(len, pool: pool)
-        begin
-          len.times do |i|
-            s = read_string(args[0], i)
-            start_1 = read_int64(args[1], i)
-            req_len = args.size == 3 ? read_int64(args[2], i) : nil
-            if s.nil? || start_1.nil? || (args.size == 3 && req_len.nil?)
-              builder.append_null
-              next
-            end
-
-            str_len = s.size
-            # SQL 1-based indexing (negative counts from end)
-            start0 = if start_1 > 0
-                       (start_1 - 1).to_i32
-                     elsif start_1 < 0
-                       Math.max(0, str_len + start_1.to_i32)
-                     else
-                       0
-                     end
-
-            if start0 >= str_len
-              builder.append("")
-            elsif rl = req_len
-              count = rl.to_i32
-              if start_1 == 0
-                count -= 1
-              end
-              if count <= 0
-                builder.append("")
-              else
-                take_n = Math.min(count, str_len - start0)
-                builder.append(s[start0, take_n])
-              end
-            else
-              builder.append(s[start0, str_len - start0])
-            end
+        build_strings(args[0].length, pool) do |row|
+          text = read_string_bytes(args[0], row)
+          start = read_int64(args[1], row)
+          count = args.size == 3 ? read_int64(args[2], row) : Int64::MAX
+          next nil if text.nil? || start.nil? || count.nil?
+          if start > 0
+            start -= 1
+          elsif start < 0
+            # Negative positions count from the end.
+            start = Math.max(0_i64, utf8_char_length(text.to_unsafe, text.size) &+ start)
+          elsif args.size == 3 && count > 0
+            # Position 0 is before the first character.
+            count -= 1
           end
-          builder.finish
-        rescue ex
-          builder.release
-          raise ex
+          character_range(text, start, count)
         end
       end
       session.register_udf(BlockScalarUDF.new("substr", Arrow::DataType.utf8_view, &substr_fn))

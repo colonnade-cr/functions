@@ -1,4 +1,5 @@
 require "./helpers"
+require "./calendar"
 
 module Querious
   module Functions
@@ -149,76 +150,51 @@ module Querious
       end
     end
 
-    private def self.truncate_time(unit : String, t : Time) : Time?
-      case unit.downcase
-      when "nanosecond", "nanoseconds"
-        t
-      when "microsecond", "microseconds"
-        us_nanos = (t.nanosecond // 1_000) * 1_000
-        Time.utc(t.year, t.month, t.day, t.hour, t.minute, t.second, nanosecond: us_nanos)
-      when "millisecond", "milliseconds"
-        ms_nanos = (t.nanosecond // 1_000_000) * 1_000_000
-        Time.utc(t.year, t.month, t.day, t.hour, t.minute, t.second, nanosecond: ms_nanos)
-      when "second", "seconds"
-        Time.utc(t.year, t.month, t.day, t.hour, t.minute, t.second)
-      when "minute", "minutes"
-        Time.utc(t.year, t.month, t.day, t.hour, t.minute, 0)
-      when "hour", "hours"
-        Time.utc(t.year, t.month, t.day, t.hour, 0, 0)
-      when "day", "days"
-        Time.utc(t.year, t.month, t.day)
-      when "week", "weeks"
-        # ISO week starts on Monday (day_of_week.value: Mon=1 .. Sun=7)
-        midnight = Time.utc(t.year, t.month, t.day)
-        midnight - (t.day_of_week.value - 1).days
-      when "month", "months"
-        Time.utc(t.year, t.month, 1)
-      when "quarter", "quarters"
-        q_month = ((t.month - 1) // 3) * 3 + 1
-        Time.utc(t.year, q_month, 1)
-      when "year", "years"
-        Time.utc(t.year, 1, 1)
-      when "decade", "decades"
-        dec_year = (t.year // 10) * 10
-        dec_year = 1 if dec_year < 1
-        Time.utc(dec_year, 1, 1)
-      when "century", "centuries"
-        # PostgreSQL/DataFusion: 21st century starts 2001-01-01 (2000 -> 1901-01-01)
-        cent_year = ((t.year - 1) // 100) * 100 + 1
-        cent_year = 1 if cent_year < 1
-        Time.utc(cent_year, 1, 1)
-      when "millennium", "millennia"
-        # PostgreSQL/DataFusion: 3rd millennium starts 2001-01-01 (2000 -> 1001-01-01)
-        mil_year = ((t.year - 1) // 1000) * 1000 + 1
-        mil_year = 1 if mil_year < 1
-        Time.utc(mil_year, 1, 1)
-      else
-        nil
+    # Parses the unit argument of `function`, for each row.
+    private def self.time_parts(units : Arrow::ColumnArray, function : String, truncate : Bool = false) : ParsedArgument(TimePart)
+      ParsedArgument(TimePart).new(units) do |name|
+        part = TimePart.from_name?(name)
+        raise ArgumentError.new("Unsupported #{function}: #{name.inspect}") if part.nil? || (truncate && !part.truncatable?)
+        part
       end
     end
 
-    private def self.extract_time_part(part : String, t : Time) : Int64?
-      case part.downcase
-      when "year", "years"               then t.year.to_i64
-      when "isoyear"                     then t.calendar_week[0].to_i64
-      when "quarter", "quarters"         then ((t.month - 1) // 3 + 1).to_i64
-      when "month", "months"             then t.month.to_i64
-      when "week", "weeks"               then t.calendar_week[1].to_i64
-      when "day", "days"                 then t.day.to_i64
-      when "hour", "hours"               then t.hour.to_i64
-      when "minute", "minutes"           then t.minute.to_i64
-      when "second", "seconds"           then t.second.to_i64
-      when "millisecond", "milliseconds" then t.millisecond.to_i64
-      when "microsecond", "microseconds" then (t.nanosecond // 1_000).to_i64
-      when "nanosecond", "nanoseconds"   then t.nanosecond.to_i64
-      when "dow", "dayofweek"            then (t.day_of_week.value % 7).to_i64
-      when "isodow"                      then t.day_of_week.value.to_i64
-      when "doy", "dayofyear"            then t.day_of_year.to_i64
-      when "decade", "decades"           then (t.year // 10).to_i64
-      when "century", "centuries"        then ((t.year - 1) // 100 + 1).to_i64
-      when "millennium", "millennia"     then ((t.year - 1) // 1000 + 1).to_i64
-      when "epoch"                       then t.to_unix
-      else                                    nil
+    # Returns the date or timestamp in `row` as ticks since 1970, of which there
+    # are `ticks_per_day`. Returns `nil` for other values, which `read_time` handles.
+    private def self.read_ticks(column : Arrow::ColumnArray, row : Int32, ticks_per_day : Int64) : Int64?
+      column, row = unwrap_row(column, row)
+      return nil if column.null?(row) || Calendar.ticks_per_day?(column.data_type) != ticks_per_day
+      ticks = case column
+              when Arrow::Int64Array then column.raw_value(row)
+              when Arrow::Int32Array then column.raw_value(row).to_i64
+              end
+      ticks if ticks && Calendar.in_range?(ticks, ticks_per_day)
+    end
+
+    # Returns the time in `row` as its day since 1970 and the nanoseconds into
+    # that day, or `nil` if it is NULL.
+    private def self.read_day(column : Arrow::ColumnArray, row : Int32, ticks_per_day : Int64) : {Int64, Int64}?
+      if ticks = read_ticks(column, row, ticks_per_day)
+        return Calendar.split(ticks, ticks_per_day)
+      end
+      read_time(column, row).try { |time| {time.to_unix // SECS_PER_DAY, time_of_day_ns(time.to_utc)} }
+    end
+
+    # Builds a column of `length` rows from the block's results, where `nil` is NULL.
+    private def self.build_time_column(type : T.class, data_type : Arrow::DataType, length : Int32, pool : Arrow::MemoryPool, & : Int32 -> T?) : Arrow::ColumnArray forall T
+      builder = Arrow::PrimitiveArrayBuilder(T).new(length, pool: pool, data_type: data_type)
+      begin
+        length.times do |i|
+          if value = yield i
+            builder.append(value)
+          else
+            builder.append_null
+          end
+        end
+        builder.finish
+      rescue ex
+        builder.release
+        raise ex
       end
     end
 
@@ -263,8 +239,6 @@ module Querious
         else
           raise ArgumentError.new("date_bin does not support YearMonth stride intervals")
         end
-      when Arrow::Utf8ViewArray
-        parse_stride_string_ns(String.new(arr.raw_bytes(row)))
       when Arrow::Int64Array
         raw = arr.raw_value(row)
         if arr.data_type.kind.duration?
@@ -386,44 +360,23 @@ module Querious
         len = args[1].length
         out_dt = args[1].data_type
 
+        ticks_per_day = Calendar.ticks_per_day?(out_dt) || Calendar::NS_PER_DAY
+        parts = time_parts(args[0], "date_trunc unit", truncate: true)
+
         if out_dt.kind.date32?
-          builder = Arrow::PrimitiveArrayBuilder(Int32).new(len, pool: pool, data_type: out_dt)
-          begin
-            len.times do |i|
-              unit = read_string(args[0], i)
-              t = read_time(args[1], i)
-              if unit.nil? || t.nil?
-                builder.append_null
-              elsif truncated = truncate_time(unit, t)
-                builder.append(time_to_date32(truncated))
-              else
-                raise ArgumentError.new("Unsupported date_trunc unit: #{unit.inspect}")
-              end
+          build_time_column(Int32, out_dt, len, pool) do |i|
+            if (ticks = read_ticks(args[1], i, ticks_per_day)) && (part = parts[i])
+              Calendar.truncate(part, ticks, ticks_per_day).to_i32
             end
-            builder.finish
-          rescue ex
-            builder.release
-            raise ex
           end
         else
-          out_unit = out_dt.kind.timestamp? ? (out_dt.time_unit || Arrow::TimeUnit::Nanosecond) : Arrow::TimeUnit::Nanosecond
-          builder = Arrow::PrimitiveArrayBuilder(Int64).new(len, pool: pool, data_type: out_dt)
-          begin
-            len.times do |i|
-              unit = read_string(args[0], i)
-              t = read_time(args[1], i)
-              if unit.nil? || t.nil?
-                builder.append_null
-              elsif truncated = truncate_time(unit, t)
-                builder.append(time_to_timestamp_int64(truncated, out_unit))
-              else
-                raise ArgumentError.new("Unsupported date_trunc unit: #{unit.inspect}")
-              end
+          unit = out_dt.kind.timestamp? ? (out_dt.time_unit || Arrow::TimeUnit::Nanosecond) : Arrow::TimeUnit::Nanosecond
+          build_time_column(Int64, out_dt, len, pool) do |i|
+            ticks = read_ticks(args[1], i, ticks_per_day)
+            ticks ||= read_time(args[1], i).try { |time| time_to_timestamp_int64(time, unit) }
+            if ticks && (part = parts[i])
+              Calendar.truncate(part, ticks, ticks_per_day)
             end
-            builder.finish
-          rescue ex
-            builder.release
-            raise ex
           end
         end
       end
@@ -432,24 +385,12 @@ module Querious
       # extract(part, ts) / date_part(part, ts) — honors Timestamp TimeUnit AND Date32
       extract_fn = ->(args : Array(Arrow::ColumnArray), pool : Arrow::MemoryPool) : Arrow::ColumnArray do
         raise ArgumentError.new("extract expects 2 arguments (part, ts)") unless args.size == 2
-        len = args[1].length
-        builder = Arrow::PrimitiveArrayBuilder(Int64).new(len, pool: pool)
-        begin
-          len.times do |i|
-            part = read_string(args[0], i)
-            t = read_time(args[1], i)
-            if part.nil? || t.nil?
-              builder.append_null
-            elsif val = extract_time_part(part, t)
-              builder.append(val)
-            else
-              raise ArgumentError.new("Unsupported extract part: #{part.inspect}")
-            end
+        ticks_per_day = Calendar.ticks_per_day?(args[1].data_type) || Calendar::NS_PER_DAY
+        parts = time_parts(args[0], "extract part")
+        build_time_column(Int64, Arrow::DataType.int64, args[1].length, pool) do |i|
+          if (time = read_day(args[1], i, ticks_per_day)) && (part = parts[i])
+            Calendar.extract(part, *time)
           end
-          builder.finish
-        rescue ex
-          builder.release
-          raise ex
         end
       end
       session.register_udf(BlockScalarUDF.new("extract", Arrow::DataType.int64, &extract_fn))
@@ -554,15 +495,16 @@ module Querious
       to_char_fn = ->(args : Array(Arrow::ColumnArray), pool : Arrow::MemoryPool) : Arrow::ColumnArray do
         raise ArgumentError.new("to_char/strftime expects 2 arguments (ts, format)") unless args.size == 2
         len = args[0].length
+        formats = ParsedArgument(String).new(args[1]) { |format| normalize_strftime_format(format) }
         builder = Arrow::Utf8ViewArrayBuilder.new(len, pool: pool)
         begin
           len.times do |i|
             t = read_time(args[0], i)
-            fmt = read_string(args[1], i)
-            if t.nil? || fmt.nil?
+            format = formats[i]
+            if t.nil? || format.nil?
               builder.append_null
             else
-              builder.append(t.to_s(normalize_strftime_format(fmt)))
+              builder.append(t.to_s(format))
             end
           end
           builder.finish
@@ -613,10 +555,11 @@ module Querious
         len = args[1].length
         out_dt = args[1].data_type.kind.timestamp? ? args[1].data_type : Arrow::DataType.timestamp(Arrow::TimeUnit::Nanosecond)
         out_unit = out_dt.time_unit || Arrow::TimeUnit::Nanosecond
+        strides = ParsedArgument(Int64).new(args[0]) { |text| parse_stride_string_ns(text) } if args[0].data_type.kind.utf8_view?
         builder = Arrow::PrimitiveArrayBuilder(Int64).new(len, pool: pool, data_type: out_dt)
         begin
           len.times do |i|
-            stride_ns = read_stride_ns(args[0], i)
+            stride_ns = strides ? strides[i] : read_stride_ns(args[0], i)
             src_t = read_time(args[1], i)
             orig_t = args.size == 3 ? read_time(args[2], i) : Time.unix(0)
             if stride_ns.nil? || src_t.nil? || (args.size == 3 && orig_t.nil?)
