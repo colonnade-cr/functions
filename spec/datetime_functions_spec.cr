@@ -1,6 +1,6 @@
 require "./spec_helper"
 
-include Querious
+include Colonnade
 include Arrow
 
 describe "Date/Time Functions (DataFusion parity + TimeUnit/Date32 fixes)" do
@@ -305,7 +305,7 @@ describe "Date/Time Functions (DataFusion parity + TimeUnit/Date32 fixes)" do
         end
 
         # Out-of-Int64-nanosecond range raises ArithmeticError cleanly with zero leaks
-        expect_raises(Querious::ArithmeticError, /out of Int64 nanosecond range/) do
+        expect_raises(Colonnade::ArithmeticError, /out of Int64 nanosecond range/) do
           session.collect(session.sql("SELECT date_trunc('millennium', to_timestamp('2000-06-15 12:00:00')) AS m"))
         end
       ensure

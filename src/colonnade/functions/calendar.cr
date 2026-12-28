@@ -1,6 +1,6 @@
 require "arrow"
 
-module Querious
+module Colonnade
   module Functions
     # Unit of time named by the first argument of `extract` and `date_trunc`.
     #

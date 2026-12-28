@@ -1,7 +1,7 @@
 require "./spec_helper"
 
-private alias Part = Querious::Functions::TimePart
-private alias Calendar = Querious::Functions::Calendar
+private alias Part = Colonnade::Functions::TimePart
+private alias Calendar = Colonnade::Functions::Calendar
 
 # What `Calendar.extract` should return, computed with the standard library.
 private def reference(part : Part, t : Time) : Int64
@@ -58,7 +58,7 @@ private def times : Array(Time)
   edges + Array.new(3_000) { first + rng.rand(3_652_000).days + rng.rand(86_400).seconds + rng.rand(1_000_000_000).nanoseconds }
 end
 
-describe Querious::Functions::Calendar do
+describe Colonnade::Functions::Calendar do
   it "extracts every part like Time does" do
     times.each do |t|
       day = t.to_unix // 86_400
@@ -92,8 +92,8 @@ end
 describe "date functions on unusual arguments" do
   it "handles strings outside the nanosecond range, varying units, and NULLs" do
     with_checked_pool do |pool|
-      session = Querious::Session.new(runtime_env: Querious::RuntimeEnv.new(memory_pool: pool))
-      Querious::Functions.register_all(session)
+      session = Colonnade::Session.new(runtime_env: Colonnade::RuntimeEnv.new(memory_pool: pool))
+      Colonnade::Functions.register_all(session)
       rows = session.collect(session.sql(<<-SQL))
         SELECT extract(unit, day) AS part, extract('year', '2500-01-02') AS far, date_trunc(unit, day) AS start
         FROM (VALUES ('Year', DATE '2024-02-29'), ('MONTH', DATE '2024-02-29'), ('month', DATE '1969-12-31'), (NULL, DATE '2000-01-01'), ('day', NULL)) AS t(unit, day)

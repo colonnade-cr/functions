@@ -1,6 +1,6 @@
-require "querious-engine"
+require "colonnade-engine"
 
-module Querious
+module Colonnade
   module Functions
     # ------------------------------------------------------------------
     # Observability Time-Series Functions (PromQL & OpenTelemetry)
@@ -9,8 +9,8 @@ module Querious
     # Fill policy used by `Functions.time_bucket_gapfill` for missing time buckets.
     #
     # ```
-    # strategy = Querious::Functions::GapfillStrategy.parse("locf")
-    # series = Querious::Functions.time_bucket_gapfill(
+    # strategy = Colonnade::Functions::GapfillStrategy.parse("locf")
+    # series = Colonnade::Functions.time_bucket_gapfill(
     #   [0_i64, 20_i64],
     #   [1.0_f64.as(Float64?), 3.0_f64.as(Float64?)],
     #   0_i64,
