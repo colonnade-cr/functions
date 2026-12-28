@@ -1,20 +1,20 @@
-require "querious-engine"
+require "colonnade-engine"
 require "arrow-variant"
-require "./querious/functions/variant"
-require "./querious/functions/builtin_functions"
+require "./colonnade/functions/variant"
+require "./colonnade/functions/builtin_functions"
 
-module Querious
+module Colonnade
   class Session
     # Registers the full built-in vectorized SQL scalar function pack
     # (JSON, Variant, strings, date/time, math, nested, crypto/hashing, and
     # observability time-series UDFs) on this session.
     #
     # ```
-    # require "querious-functions"
+    # require "colonnade-functions"
     #
-    # session = Querious::Session.new
+    # session = Colonnade::Session.new
     # session.register_builtin_functions
-    # batches = session.collect(session.sql("SELECT UPPER('querious') AS name, SHA256('hello') AS digest"))
+    # batches = session.collect(session.sql("SELECT UPPER('colonnade') AS name, SHA256('hello') AS digest"))
     # batches.each(&.release)
     # ```
     def register_builtin_functions : Nil

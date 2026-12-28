@@ -1,6 +1,6 @@
 require "./spec_helper"
 
-include Querious
+include Colonnade
 include Arrow
 
 describe "Standard SQL + JSON + Math/Hash Function Library" do
@@ -370,7 +370,7 @@ describe "Streaming Approximate Sketches" do
     end
   end
 
-  it "automatically registers all querious-variant UDFs via register_builtin_functions" do
+  it "automatically registers all colonnade-variant UDFs via register_builtin_functions" do
     with_checked_pool do |pool|
       session = Session.new(runtime_env: RuntimeEnv.new(memory_pool: pool))
       session.register_builtin_functions

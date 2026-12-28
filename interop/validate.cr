@@ -1,7 +1,7 @@
 require "file_utils"
 require "json"
 require "process"
-require "../src/querious-functions"
+require "../src/colonnade-functions"
 
 record QuerySpec,
   id : String,
@@ -150,7 +150,7 @@ def extract_cell(col : Arrow::ColumnArray, row : Int32) : NormCell
   end
 end
 
-def querious_query(session : Querious::Session, sql : String) : Array(Array(NormCell))
+def colonnade_query(session : Colonnade::Session, sql : String) : Array(Array(NormCell))
   batches = session.collect(session.sql(sql))
   rows = [] of Array(NormCell)
   begin
@@ -176,17 +176,17 @@ end
 
 def compare_rows(q_rows : Array(Array(NormCell)), d_rows : Array(Array(NormCell))) : String?
   unless q_rows.size == d_rows.size
-    return "row count mismatch: querious=#{q_rows.size}, duckdb=#{d_rows.size}"
+    return "row count mismatch: colonnade=#{q_rows.size}, duckdb=#{d_rows.size}"
   end
   q_rows.size.times do |r|
     qr = q_rows[r]
     dr = d_rows[r]
     unless qr.size == dr.size
-      return "column count mismatch at row #{r}: querious=#{qr.size}, duckdb=#{dr.size}"
+      return "column count mismatch at row #{r}: colonnade=#{qr.size}, duckdb=#{dr.size}"
     end
     qr.size.times do |c|
       unless qr[c].approx_eq?(dr[c])
-        return "mismatch at row #{r}, col #{c}: querious=#{qr[c]} (#{qr[c].kind}) vs duckdb=#{dr[c]} (#{dr[c].kind})"
+        return "mismatch at row #{r}, col #{c}: colonnade=#{qr[c]} (#{qr[c].kind}) vs duckdb=#{dr[c]} (#{dr[c].kind})"
       end
     end
   end
@@ -464,10 +464,10 @@ def build_queries : Array(QuerySpec)
 end
 
 duckdb_bin = Process.find_executable("duckdb") || raise "duckdb binary not found in PATH"
-puts "=== querious-functions External Differential Validation (DuckDB) ==="
+puts "=== colonnade-functions External Differential Validation (DuckDB) ==="
 puts "  DuckDB: #{duckdb_bin}"
 
-work_dir = File.tempname("querious_functions_interop")
+work_dir = File.tempname("colonnade_functions_interop")
 Dir.mkdir_p(work_dir)
 db_path = File.join(work_dir, "functions.duckdb")
 
@@ -504,7 +504,7 @@ begin
     },
     {
       3_i64,
-      "xxxQuerious!!!".as(String?),
+      "xxxColonnade!!!".as(String?),
       "one-two-three-four".as(String?),
       0_i64.as(Int64?),
       5_i64.as(Int64?),
@@ -612,8 +612,8 @@ begin
   end
   duckdb_exec(duckdb_bin, db_path, ddl)
 
-  # Populate Querious MemTable
-  session = Querious::Session.new(Querious::RuntimeEnv.new(memory_pool: pool))
+  # Populate Colonnade MemTable
+  session = Colonnade::Session.new(Colonnade::RuntimeEnv.new(memory_pool: pool))
   session.register_builtin_functions
 
   ts_dt = Arrow::DataType.timestamp(Arrow::TimeUnit::Nanosecond)
@@ -655,7 +655,7 @@ begin
 
     queries.each do |spec|
       begin
-        q_rows = querious_query(session, spec.sql)
+        q_rows = colonnade_query(session, spec.sql)
         d_rows = duckdb_query(duckdb_bin, db_path, spec.duckdb_sql || spec.sql)
         if err = compare_rows(q_rows, d_rows)
           failures << "[FAIL] #{spec.id} (#{spec.category}): #{err}\n  Q-SQL: #{spec.sql}\n  D-SQL: #{spec.duckdb_sql || spec.sql}"
@@ -670,7 +670,7 @@ begin
     puts "  Queries executed: #{queries.size} | Passed: #{passed} | Failed: #{failures.size}"
     unless failures.empty?
       failures.each { |f| STDERR.puts f }
-      raise "querious-functions differential validation failed on #{failures.size}/#{queries.size} queries"
+      raise "colonnade-functions differential validation failed on #{failures.size}/#{queries.size} queries"
     end
   ensure
     tbl.release
@@ -685,4 +685,4 @@ ensure
   FileUtils.rm_rf(work_dir)
 end
 
-puts "PASS: querious-functions DuckDB differential SQL validation succeeded!"
+puts "PASS: colonnade-functions DuckDB differential SQL validation succeeded!"

@@ -1,6 +1,6 @@
 require "./spec_helper"
 
-include Querious
+include Colonnade
 include Arrow
 
 private def list_to_i64_arrays(la : ListArray) : Array(Array(Int64?)?)

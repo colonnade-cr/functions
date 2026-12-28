@@ -1,5 +1,5 @@
 require "json"
-require "../src/querious-functions"
+require "../src/colonnade-functions"
 
 module BenchHarness
   record Result,
@@ -96,8 +96,8 @@ results = [] of BenchHarness::Result
 pool = C::MemoryPool.new
 
 begin
-  session = Querious::Session.new(Querious::RuntimeEnv.new(memory_pool: pool))
-  Querious::Functions.register_all(session)
+  session = Colonnade::Session.new(Colonnade::RuntimeEnv.new(memory_pool: pool))
+  Colonnade::Functions.register_all(session)
 
   # ---------------------------------------------------------------------------
   # 1. rate_increase_50k: rate() + increase() over 50k counter points (500 series x 100 pts)
@@ -201,10 +201,10 @@ begin
   end
 
   if pool.used_bytes != 0_i64 || pool.live_allocations != 0_i64
-    raise "Memory leak detected in querious-functions benchmark: used_bytes=#{pool.used_bytes}, live_allocations=#{pool.live_allocations}"
+    raise "Memory leak detected in colonnade-functions benchmark: used_bytes=#{pool.used_bytes}, live_allocations=#{pool.live_allocations}"
   end
 ensure
   pool.trim_cache
 end
 
-BenchHarness.emit("querious-functions", results, json_mode)
+BenchHarness.emit("colonnade-functions", results, json_mode)

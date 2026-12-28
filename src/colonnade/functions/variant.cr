@@ -1,7 +1,7 @@
 require "arrow-variant"
-require "querious-engine"
+require "colonnade-engine"
 
-module Querious
+module Colonnade
   module Functions
     # Registers the 9 vectorized binary Variant SQL UDFs (backed by `arrow-variant`)
     # on `session`:
@@ -16,8 +16,8 @@ module Querious
     # - `is_variant_null(v [, path])` -> `Boolean`
     #
     # ```
-    # session = Querious::Session.new
-    # Querious::Functions.register_variant_functions(session)
+    # session = Colonnade::Session.new
+    # Colonnade::Functions.register_variant_functions(session)
     # sql = "SELECT variant_get_str(to_variant('{\"env\":\"prod\"}'), '$.env') AS env"
     # batches = session.collect(session.sql(sql))
     # batches.each(&.release)
@@ -31,7 +31,7 @@ module Querious
       extend self
 
       # Registers all 9 Variant SQL UDFs on `session`.
-      def register_all(session : ::Querious::Session) : Nil
+      def register_all(session : ::Colonnade::Session) : Nil
         register_to_variant(session)
         register_variant_get(session)
         register_variant_get_str(session)
@@ -43,7 +43,7 @@ module Querious
         register_is_variant_null(session)
       end
 
-      private def register_to_variant(session : ::Querious::Session) : Nil
+      private def register_to_variant(session : ::Colonnade::Session) : Nil
         session.register_udf("to_variant", Arrow::DataType.binary_view) do |args, pool|
           unless args.size == 1
             raise ArgumentError.new("to_variant expects 1 argument (json_str), got #{args.size}")
@@ -78,7 +78,7 @@ module Querious
         end
       end
 
-      private def register_variant_get(session : ::Querious::Session) : Nil
+      private def register_variant_get(session : ::Colonnade::Session) : Nil
         session.register_udf("variant_get", Arrow::DataType.binary_view) do |args, pool|
           unless args.size == 2
             raise ArgumentError.new("variant_get expects 2 arguments (variant, path), got #{args.size}")
@@ -104,7 +104,7 @@ module Querious
         end
       end
 
-      private def register_variant_get_str(session : ::Querious::Session) : Nil
+      private def register_variant_get_str(session : ::Colonnade::Session) : Nil
         session.register_udf("variant_get_str", Arrow::DataType.utf8_view) do |args, pool|
           unless args.size == 2
             raise ArgumentError.new("variant_get_str expects 2 arguments (variant, path), got #{args.size}")
@@ -136,7 +136,7 @@ module Querious
         end
       end
 
-      private def register_variant_get_int(session : ::Querious::Session) : Nil
+      private def register_variant_get_int(session : ::Colonnade::Session) : Nil
         session.register_udf("variant_get_int", Arrow::DataType.int64) do |args, pool|
           unless args.size == 2
             raise ArgumentError.new("variant_get_int expects 2 arguments (variant, path), got #{args.size}")
@@ -162,7 +162,7 @@ module Querious
         end
       end
 
-      private def register_variant_get_float(session : ::Querious::Session) : Nil
+      private def register_variant_get_float(session : ::Colonnade::Session) : Nil
         session.register_udf("variant_get_float", Arrow::DataType.float64) do |args, pool|
           unless args.size == 2
             raise ArgumentError.new("variant_get_float expects 2 arguments (variant, path), got #{args.size}")
@@ -188,7 +188,7 @@ module Querious
         end
       end
 
-      private def register_variant_get_bool(session : ::Querious::Session) : Nil
+      private def register_variant_get_bool(session : ::Colonnade::Session) : Nil
         session.register_udf("variant_get_bool", Arrow::DataType.boolean) do |args, pool|
           unless args.size == 2
             raise ArgumentError.new("variant_get_bool expects 2 arguments (variant, path), got #{args.size}")
@@ -215,7 +215,7 @@ module Querious
         end
       end
 
-      private def register_variant_type(session : ::Querious::Session) : Nil
+      private def register_variant_type(session : ::Colonnade::Session) : Nil
         session.register_udf("variant_type", Arrow::DataType.utf8_view) do |args, pool|
           unless args.size == 1 || args.size == 2
             raise ArgumentError.new("variant_type expects 1 or 2 arguments (variant[, path]), got #{args.size}")
@@ -241,7 +241,7 @@ module Querious
         end
       end
 
-      private def register_variant_to_json(session : ::Querious::Session) : Nil
+      private def register_variant_to_json(session : ::Colonnade::Session) : Nil
         session.register_udf("variant_to_json", Arrow::DataType.utf8_view) do |args, pool|
           unless args.size == 1
             raise ArgumentError.new("variant_to_json expects 1 argument (variant), got #{args.size}")
@@ -266,7 +266,7 @@ module Querious
         end
       end
 
-      private def register_is_variant_null(session : ::Querious::Session) : Nil
+      private def register_is_variant_null(session : ::Colonnade::Session) : Nil
         session.register_udf("is_variant_null", Arrow::DataType.boolean, nullable: false) do |args, pool|
           unless args.size == 1 || args.size == 2
             raise ArgumentError.new("is_variant_null expects 1 or 2 arguments (variant[, path]), got #{args.size}")
@@ -336,7 +336,7 @@ module Querious
 
   # Compatibility namespace re-exporting semi-structured `Variant` SQL helpers.
   module Variant
-    # Alias for `Querious::Functions::VariantFunctions`.
+    # Alias for `Colonnade::Functions::VariantFunctions`.
     alias VariantFunctions = Functions::VariantFunctions
   end
 end

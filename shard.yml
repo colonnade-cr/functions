@@ -1,4 +1,4 @@
-name: querious-functions
+name: colonnade-functions
 version: 0.1.0
 
 authors:
@@ -6,14 +6,14 @@ authors:
 
 description: |
   Vectorized SQL scalar function pack (JSON, Variant, strings, date/time, math, SHA256, XXH64)
-  and streaming approximate sketches (HyperLogLog, TDigest) for Querious.
+  and streaming approximate sketches (HyperLogLog, TDigest) for Colonnade.
 
 crystal: '>= 1.22.0'
 license: MIT
 
 dependencies:
-  querious-engine:
-    github: querious-cr/engine
+  colonnade-engine:
+    github: colonnade-cr/engine
     branch: main
   arrow-variant:
     github: arrow-cr/arrow-variant

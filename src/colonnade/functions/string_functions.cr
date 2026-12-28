@@ -1,7 +1,7 @@
 require "base64"
 require "./helpers"
 
-module Querious
+module Colonnade
   module Functions
     # ------------------------------------------------------------------
     # String & Regexp Functions (Apache DataFusion datafusion-functions parity)
@@ -1210,7 +1210,7 @@ module Querious
       end
 
       # regexp_match(str, pattern [, flags]) -> Boolean
-      # NOTE: Kept returning Boolean for 100% backward compatibility with Querious specs
+      # NOTE: Kept returning Boolean for 100% backward compatibility with Colonnade specs
       # and sequins-core (`SeQL` `matches` operator). Use `regexp_like` for explicit
       # DataFusion boolean matching and `regexp_extract` / `regexp_substr` for capture extraction.
       regexp_bool_fn = ->(args : Array(Arrow::ColumnArray), pool : Arrow::MemoryPool) : Arrow::ColumnArray do

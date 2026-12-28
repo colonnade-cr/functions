@@ -1,7 +1,7 @@
 require "./helpers"
 require "./calendar"
 
-module Querious
+module Colonnade
   module Functions
     # ------------------------------------------------------------------
     # Date / Time Constants & Conversion Helpers

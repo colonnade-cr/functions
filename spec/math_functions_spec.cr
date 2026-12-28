@@ -1,6 +1,6 @@
 require "./spec_helper"
 
-include Querious
+include Colonnade
 include Arrow
 
 describe "Math Functions (DataFusion parity)" do
@@ -69,10 +69,10 @@ describe "Math Functions (DataFusion parity)" do
       min_i64 = Int64Array.from_values([1_i64, Int64::MIN], pool: pool)
       min_i8 = Int8Array.from_values([Int8::MIN], pool: pool)
       begin
-        expect_raises(Querious::ArithmeticError, /abs overflow/) do
+        expect_raises(Colonnade::ArithmeticError, /abs overflow/) do
           abs_udf.invoke([min_i64.as(ColumnArray)], pool)
         end
-        expect_raises(Querious::ArithmeticError, /abs overflow/) do
+        expect_raises(Colonnade::ArithmeticError, /abs overflow/) do
           abs_udf.invoke([min_i8.as(ColumnArray)], pool)
         end
       ensure
@@ -302,7 +302,7 @@ describe "Math Functions (DataFusion parity)" do
           ensure
             f_res.release
           end
-          expect_raises(Querious::ArithmeticError, /factorial overflow/) do
+          expect_raises(Colonnade::ArithmeticError, /factorial overflow/) do
             fact_udf.invoke([f_ovf.as(ColumnArray)], pool)
           end
         ensure

@@ -6,7 +6,7 @@ require "openssl/digest"
 require "uuid"
 require "./helpers"
 
-module Querious
+module Colonnade
   module Functions
     # ------------------------------------------------------------------
     # Pure-Crystal XXHash64 (canonical specification, zero dependencies)
@@ -121,7 +121,7 @@ module Querious
     # Computes a 64-bit XXHash64 digest over the UTF-8 bytes of `str` with optional `seed`.
     #
     # ```
-    # hash = Querious::Functions.xxhash64("querious", seed: 42_u64)
+    # hash = Colonnade::Functions.xxhash64("colonnade", seed: 42_u64)
     # ```
     def self.xxhash64(str : String, seed : UInt64 = 0_u64) : UInt64
       xxhash64(str.to_slice, seed)
