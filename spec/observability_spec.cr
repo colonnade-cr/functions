@@ -1,10 +1,10 @@
 require "./spec_helper"
 
-describe "Colonnade::Functions Observability Time-Series & Safe Regex" do
+describe "QueryFlow::Functions Observability Time-Series & Safe Regex" do
   it "computes rate, irate, increase, and delta with PromQL counter-reset detection (Crystal API + SQL UDF)" do
     with_checked_pool do |pool|
-      session = Colonnade::Session.new(Colonnade::RuntimeEnv.new(memory_pool: pool))
-      Colonnade::Functions.register_all(session)
+      session = QueryFlow::Session.new(QueryFlow::RuntimeEnv.new(memory_pool: pool))
+      QueryFlow::Functions.register_all(session)
 
       # Counter series with a reset between t=20s (val=100) and t=30s (val=25):
       # Expected increase: (100 - 50) + 25 + (75 - 25) = 50 + 25 + 50 = 125
@@ -14,13 +14,13 @@ describe "Colonnade::Functions Observability Time-Series & Safe Regex" do
       ts = [10_000_000_000_i64, 20_000_000_000_i64, 30_000_000_000_i64, 40_000_000_000_i64]
       vals = [50.0, 100.0, 25.0, 75.0]
 
-      Colonnade::Functions.prom_increase(vals, ts).not_nil!.should be_close(125.0, 1e-9)
-      Colonnade::Functions.prom_rate(vals, ts).not_nil!.should be_close(125.0 / 30.0, 1e-9)
-      Colonnade::Functions.prom_irate(vals, ts).not_nil!.should be_close(5.0, 1e-9)
-      Colonnade::Functions.prom_delta(vals, ts).not_nil!.should be_close(25.0, 1e-9)
+      QueryFlow::Functions.prom_increase(vals, ts).not_nil!.should be_close(125.0, 1e-9)
+      QueryFlow::Functions.prom_rate(vals, ts).not_nil!.should be_close(125.0 / 30.0, 1e-9)
+      QueryFlow::Functions.prom_irate(vals, ts).not_nil!.should be_close(5.0, 1e-9)
+      QueryFlow::Functions.prom_delta(vals, ts).not_nil!.should be_close(25.0, 1e-9)
 
       # irate on immediate counter reset: 100 -> 25 over 10s => 25 / 10 = 2.5
-      Colonnade::Functions.prom_irate([100.0, 25.0], [10_000_000_000_i64, 20_000_000_000_i64]).not_nil!.should be_close(2.5, 1e-9)
+      QueryFlow::Functions.prom_irate([100.0, 25.0], [10_000_000_000_i64, 20_000_000_000_i64]).not_nil!.should be_close(2.5, 1e-9)
 
       # End-to-end SQL via ARRAY_AGG + rate/irate/increase/delta
       schema = Arrow::Schema.new([
@@ -62,16 +62,16 @@ describe "Colonnade::Functions Observability Time-Series & Safe Regex" do
 
   it "computes explicit histogram_quantile and OTel exp_histogram_quantile (Crystal API + SQL UDF)" do
     with_checked_pool do |pool|
-      session = Colonnade::Session.new(Colonnade::RuntimeEnv.new(memory_pool: pool))
-      Colonnade::Functions.register_all(session)
+      session = QueryFlow::Session.new(QueryFlow::RuntimeEnv.new(memory_pool: pool))
+      QueryFlow::Functions.register_all(session)
 
       # Prometheus cumulative buckets: [0.1, 0.5, 1.0, +Inf] with counts [10, 30, 80, 100]
       # q = 0.5 -> rank = 50 -> inside (0.5, 1.0] (prev=30, curr=80, width=50): 0.5 + 0.5 * (20 / 50) = 0.7
-      q50 = Colonnade::Functions.histogram_quantile(0.5, [0.1, 0.5, 1.0, Float64::INFINITY], [10.0, 30.0, 80.0, 100.0])
+      q50 = QueryFlow::Functions.histogram_quantile(0.5, [0.1, 0.5, 1.0, Float64::INFINITY], [10.0, 30.0, 80.0, 100.0])
       q50.not_nil!.should be_close(0.7, 1e-9)
 
       # OTel explicit non-cumulative buckets: bounds [0.1, 0.5, 1.0], counts [10, 20, 50, 20] (same distribution!)
-      q50_otel = Colonnade::Functions.histogram_quantile(0.5, [0.1, 0.5, 1.0], [10.0, 20.0, 50.0, 20.0])
+      q50_otel = QueryFlow::Functions.histogram_quantile(0.5, [0.1, 0.5, 1.0], [10.0, 20.0, 50.0, 20.0])
       q50_otel.not_nil!.should be_close(0.7, 1e-9)
 
       # OTel ExponentialHistogram:
@@ -79,7 +79,7 @@ describe "Colonnade::Functions Observability Time-Series & Safe Regex" do
       # pos_offset = 0, pos_counts = [10, 10, 10]:
       #   bucket 0: [1, 2] (10), bucket 1: [2, 4] (10), bucket 2: [4, 8] (10); total = 30
       # q = 0.5 -> rank = 15 -> midpoint of bucket 1 [2, 4] => 3.0!
-      eq50 = Colonnade::Functions.exp_histogram_quantile(0.5, 0, 0_i64, 0.0, 0, [10.0, 10.0, 10.0])
+      eq50 = QueryFlow::Functions.exp_histogram_quantile(0.5, 0, 0_i64, 0.0, 0, [10.0, 10.0, 10.0])
       eq50.not_nil!.should be_close(3.0, 1e-9)
 
       # With negative and zero buckets:
@@ -87,9 +87,9 @@ describe "Colonnade::Functions Observability Time-Series & Safe Regex" do
       # zero_count = 10, zero_threshold = 0.0 -> 0.0 (10)
       # pos_offset = 0, pos_counts = [10] -> [1, 2] (10)
       # total = 30: q = 0.5 (rank 15) -> 0.0; q = 1/6 (rank 5) -> -1.5; q = 5/6 (rank 25) -> 1.5
-      Colonnade::Functions.exp_histogram_quantile(0.5, 0, 10_i64, 0.0, 0, [10.0], 0, [10.0]).not_nil!.should be_close(0.0, 1e-9)
-      Colonnade::Functions.exp_histogram_quantile(1.0 / 6.0, 0, 10_i64, 0.0, 0, [10.0], 0, [10.0]).not_nil!.should be_close(-1.5, 1e-9)
-      Colonnade::Functions.exp_histogram_quantile(5.0 / 6.0, 0, 10_i64, 0.0, 0, [10.0], 0, [10.0]).not_nil!.should be_close(1.5, 1e-9)
+      QueryFlow::Functions.exp_histogram_quantile(0.5, 0, 10_i64, 0.0, 0, [10.0], 0, [10.0]).not_nil!.should be_close(0.0, 1e-9)
+      QueryFlow::Functions.exp_histogram_quantile(1.0 / 6.0, 0, 10_i64, 0.0, 0, [10.0], 0, [10.0]).not_nil!.should be_close(-1.5, 1e-9)
+      QueryFlow::Functions.exp_histogram_quantile(5.0 / 6.0, 0, 10_i64, 0.0, 0, [10.0], 0, [10.0]).not_nil!.should be_close(1.5, 1e-9)
 
       # SQL UDF verification for both histogram_quantile and exp_histogram_quantile
       h_schema = Arrow::Schema.new([
@@ -126,20 +126,20 @@ describe "Colonnade::Functions Observability Time-Series & Safe Regex" do
 
   it "gap-fills missing time buckets with null, zero, and locf strategies" do
     with_checked_pool do |pool|
-      session = Colonnade::Session.new(Colonnade::RuntimeEnv.new(memory_pool: pool))
-      Colonnade::Functions.register_all(session)
+      session = QueryFlow::Session.new(QueryFlow::RuntimeEnv.new(memory_pool: pool))
+      QueryFlow::Functions.register_all(session)
 
       ts = [100_i64, 300_i64, 500_i64]
       vals = [10.0_f64.as(Float64?), 30.0_f64.as(Float64?), 50.0_f64.as(Float64?)]
 
-      g_null = Colonnade::Functions.time_bucket_gapfill(ts, vals, 100_i64, 500_i64, 100_i64, Colonnade::Functions::GapfillStrategy::Null)
+      g_null = QueryFlow::Functions.time_bucket_gapfill(ts, vals, 100_i64, 500_i64, 100_i64, QueryFlow::Functions::GapfillStrategy::Null)
       g_null.timestamps.should eq([100_i64, 200_i64, 300_i64, 400_i64, 500_i64])
       g_null.values.should eq([10.0, nil, 30.0, nil, 50.0])
 
-      g_zero = Colonnade::Functions.time_bucket_gapfill(ts, vals, 100_i64, 500_i64, 100_i64, Colonnade::Functions::GapfillStrategy::Zero)
+      g_zero = QueryFlow::Functions.time_bucket_gapfill(ts, vals, 100_i64, 500_i64, 100_i64, QueryFlow::Functions::GapfillStrategy::Zero)
       g_zero.values.should eq([10.0, 0.0, 30.0, 0.0, 50.0])
 
-      g_locf = Colonnade::Functions.time_bucket_gapfill(ts, vals, 0_i64, 500_i64, 100_i64, Colonnade::Functions::GapfillStrategy::Locf)
+      g_locf = QueryFlow::Functions.time_bucket_gapfill(ts, vals, 0_i64, 500_i64, 100_i64, QueryFlow::Functions::GapfillStrategy::Locf)
       g_locf.timestamps.should eq([0_i64, 100_i64, 200_i64, 300_i64, 400_i64, 500_i64])
       g_locf.values.should eq([nil, 10.0, 10.0, 30.0, 30.0, 50.0])
 
@@ -175,28 +175,28 @@ describe "Colonnade::Functions Observability Time-Series & Safe Regex" do
 
   it "guards against ReDoS patterns in safe_regexp_match" do
     with_checked_pool do |pool|
-      session = Colonnade::Session.new(Colonnade::RuntimeEnv.new(memory_pool: pool))
-      Colonnade::Functions.register_all(session)
+      session = QueryFlow::Session.new(QueryFlow::RuntimeEnv.new(memory_pool: pool))
+      QueryFlow::Functions.register_all(session)
 
       # Safe regex matches normally
-      Colonnade::Functions.safe_regexp_match("api-gateway-prod", "^api-[a-z]+-(prod|staging)$").should be_true
-      Colonnade::Functions.safe_regexp_match("db-primary", "^api-[a-z]+$").should be_false
+      QueryFlow::Functions.safe_regexp_match("api-gateway-prod", "^api-[a-z]+-(prod|staging)$").should be_true
+      QueryFlow::Functions.safe_regexp_match("db-primary", "^api-[a-z]+$").should be_false
 
       # Catastrophic backtracking patterns are rejected immediately
       expect_raises(ArgumentError, /nested quantifier/i) do
-        Colonnade::Functions.safe_regexp_match("aaaaaaaaaaaaaaaaaaaa!", "(a+)+$")
+        QueryFlow::Functions.safe_regexp_match("aaaaaaaaaaaaaaaaaaaa!", "(a+)+$")
       end
       expect_raises(ArgumentError, /quantified alternation/i) do
-        Colonnade::Functions.safe_regexp_match("aaaaaaaaaa!", "(a|aa)+$")
+        QueryFlow::Functions.safe_regexp_match("aaaaaaaaaa!", "(a|aa)+$")
       end
       expect_raises(ArgumentError, /backreferences/i) do
-        Colonnade::Functions.safe_regexp_match("abab", "(ab)\\1")
+        QueryFlow::Functions.safe_regexp_match("abab", "(ab)\\1")
       end
       expect_raises(ArgumentError, /repetition count/i) do
-        Colonnade::Functions.safe_regexp_match("aaa", "a{1,500}")
+        QueryFlow::Functions.safe_regexp_match("aaa", "a{1,500}")
       end
       expect_raises(ArgumentError, /exceeds limit/i) do
-        Colonnade::Functions.safe_regexp_match("a", "a" * 2000)
+        QueryFlow::Functions.safe_regexp_match("a", "a" * 2000)
       end
 
       # SQL UDF invocation

@@ -1,6 +1,6 @@
 require "./helpers"
 
-module Colonnade
+module QueryFlow
   module Functions
     # ------------------------------------------------------------------
     # Nested Functions: Array / List / Struct / Map
@@ -1259,7 +1259,7 @@ module Colonnade
         begin
           args.each do |arg|
             if arg.is_a?(Arrow::ConstantArray)
-              children << Colonnade.materialize_if_constant(arg, pool)
+              children << QueryFlow.materialize_if_constant(arg, pool)
             else
               children << arg.retain
             end
@@ -1312,7 +1312,7 @@ module Colonnade
             raise ArgumentError.new("named_struct field name at position #{p * 2} cannot be NULL") if key_name.nil?
             names << key_name
             val_arg = args[p * 2 + 1]
-            child = val_arg.is_a?(Arrow::ConstantArray) ? Colonnade.materialize_if_constant(val_arg, pool) : val_arg.retain
+            child = val_arg.is_a?(Arrow::ConstantArray) ? QueryFlow.materialize_if_constant(val_arg, pool) : val_arg.retain
             children << child
           end
           Arrow::StructArray.new(names, children, len)
@@ -1368,7 +1368,7 @@ module Colonnade
         sa_owned = false
         sa : Arrow::StructArray = if raw_s.is_a?(Arrow::ConstantArray)
           sa_owned = true
-          Colonnade.materialize_if_constant(raw_s, pool).as(Arrow::StructArray)
+          QueryFlow.materialize_if_constant(raw_s, pool).as(Arrow::StructArray)
         else
           raw_s.as(Arrow::StructArray)
         end
@@ -1377,7 +1377,7 @@ module Colonnade
           if len == 0
             fields = sa.data_type.struct_fields
             dt = fields.empty? ? Arrow::DataType.null : fields[0][1]
-            Colonnade::ScalarValue.null(dt).to_array(0, pool)
+            QueryFlow::ScalarValue.null(dt).to_array(0, pool)
           else
             # Determine target child column from field name or 1-based index
             f_arr, f_idx = unwrap_row(args[1], 0)
@@ -1547,7 +1547,7 @@ module Colonnade
         owned = false
         ma : Arrow::MapArray = if raw.is_a?(Arrow::ConstantArray)
           owned = true
-          Colonnade.materialize_if_constant(raw, pool).as(Arrow::MapArray)
+          QueryFlow.materialize_if_constant(raw, pool).as(Arrow::MapArray)
         else
           raw.as(Arrow::MapArray)
         end
@@ -1577,7 +1577,7 @@ module Colonnade
         owned = false
         ma : Arrow::MapArray = if raw.is_a?(Arrow::ConstantArray)
           owned = true
-          Colonnade.materialize_if_constant(raw, pool).as(Arrow::MapArray)
+          QueryFlow.materialize_if_constant(raw, pool).as(Arrow::MapArray)
         else
           raw.as(Arrow::MapArray)
         end

@@ -1,6 +1,6 @@
 require "./spec_helper"
 
-include Colonnade
+include QueryFlow
 include Arrow
 
 describe "Crypto & Misc Functions (DataFusion parity)" do
