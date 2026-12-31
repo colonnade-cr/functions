@@ -1,5 +1,5 @@
 require "json"
-require "colonnade-engine"
+require "queryflow-engine"
 require "./variant"
 require "./helpers"
 require "./math_functions"
@@ -9,18 +9,18 @@ require "./nested_functions"
 require "./crypto_functions"
 require "./observability"
 
-module Colonnade
+module QueryFlow
   # Standard SQL, JSON, Variant, String, Date/Time, Math, Nested (Array/List/Struct/Map),
-  # Crypto/Hash, Observability, and Streaming Approximate Sketch library for Colonnade.
+  # Crypto/Hash, Observability, and Streaming Approximate Sketch library for QueryFlow.
   #
   # Call `Session#register_builtin_functions` (or `Functions.register_all(session)`)
-  # to wire every vectorized SQL UDF into a `Colonnade::Session`.
+  # to wire every vectorized SQL UDF into a `QueryFlow::Session`.
   #
   # ```
-  # require "colonnade-functions"
+  # require "queryflow-functions"
   #
-  # session = Colonnade::Session.new
-  # Colonnade::Functions.register_all(session)
+  # session = QueryFlow::Session.new
+  # QueryFlow::Functions.register_all(session)
   # batches = session.collect(session.sql("SELECT json_get_int('{\"a\":7}', '$.a') AS a"))
   # batches.each(&.release)
   # ```
@@ -29,7 +29,7 @@ module Colonnade
     # 4096 registers) using the Ertl (2017) unbiased cardinality estimator.
     #
     # ```
-    # hll = Colonnade::Functions::HyperLogLog.new
+    # hll = QueryFlow::Functions::HyperLogLog.new
     # 1_000.times { |i| hll.add("user-#{i}") }
     # puts hll.estimate.round
     # ```
@@ -160,7 +160,7 @@ module Colonnade
     # Streaming approximate quantile sketch based on a merging-centroid T-Digest.
     #
     # ```
-    # td = Colonnade::Functions::TDigest.new(compression: 100.0)
+    # td = QueryFlow::Functions::TDigest.new(compression: 100.0)
     # (1..1_000).each { |v| td.add(v.to_f64) }
     # puts "p95=#{td.quantile(0.95)}"
     # ```

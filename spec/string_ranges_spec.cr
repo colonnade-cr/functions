@@ -4,8 +4,8 @@ require "./spec_helper"
 private def evaluate(sql : String, texts : Array(String?)) : Array(String? | Bool?)
   result = [] of String? | Bool?
   with_checked_pool do |pool|
-    session = Colonnade::Session.new(runtime_env: Colonnade::RuntimeEnv.new(memory_pool: pool))
-    Colonnade::Functions.register_all(session)
+    session = QueryFlow::Session.new(runtime_env: QueryFlow::RuntimeEnv.new(memory_pool: pool))
+    QueryFlow::Functions.register_all(session)
     schema = Arrow::Schema.new([Arrow::Field.new("s", Arrow::DataType.utf8_view, nullable: true)])
     batch = Arrow::RecordBatch.new(schema, [Arrow::Utf8ViewArray.from_nullable(texts, pool: pool).as(Arrow::ColumnArray)])
     session.register_batches("t", schema, [batch])

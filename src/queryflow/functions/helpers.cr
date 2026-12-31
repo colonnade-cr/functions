@@ -1,12 +1,12 @@
-require "colonnade-engine"
+require "queryflow-engine"
 
-module Colonnade
+module QueryFlow
   module Functions
     # Polymorphic `ScalarUDF` implementation whose return `Arrow::DataType` is
     # computed dynamically from the input argument types or logical expressions.
     #
     # ```
-    # udf = Colonnade::Functions::DynamicScalarUDF.new(
+    # udf = QueryFlow::Functions::DynamicScalarUDF.new(
     #   "identity_val",
     #   ->(types : Array(Arrow::DataType)) { types[0] },
     # ) do |args, _pool|
@@ -229,7 +229,7 @@ module Colonnade
       pool : Arrow::MemoryPool,
     ) : Arrow::ColumnArray
       if arr.is_a?(Arrow::ConstantArray)
-        mat = Colonnade.materialize_if_constant(arr, pool)
+        mat = QueryFlow.materialize_if_constant(arr, pool)
         if mat.data_type == target_dt
           return mat
         end
@@ -241,7 +241,7 @@ module Colonnade
       end
       return arr.retain if arr.data_type == target_dt
       if arr.is_a?(Arrow::NullColumnArray)
-        return Colonnade::ScalarValue.null(target_dt).to_array(arr.length, pool)
+        return QueryFlow::ScalarValue.null(target_dt).to_array(arr.length, pool)
       end
       Arrow::Kernels.cast(arr, target_dt, pool: pool)
     end

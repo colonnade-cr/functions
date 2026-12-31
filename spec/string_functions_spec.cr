@@ -1,6 +1,6 @@
 require "./spec_helper"
 
-include Colonnade
+include QueryFlow
 include Arrow
 
 describe "String & Regexp Functions (DataFusion parity)" do

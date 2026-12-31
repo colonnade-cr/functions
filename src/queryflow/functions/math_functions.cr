@@ -1,6 +1,6 @@
 require "./helpers"
 
-module Colonnade
+module QueryFlow
   module Functions
     # ------------------------------------------------------------------
     # Math Functions (Apache DataFusion datafusion-functions::math parity)
@@ -162,7 +162,7 @@ module Colonnade
         arr : Arrow::ColumnArray = raw
         owned_mat = false
         if raw.is_a?(Arrow::ConstantArray)
-          arr = Colonnade.materialize_if_constant(raw, pool)
+          arr = QueryFlow.materialize_if_constant(raw, pool)
           owned_mat = true
         end
         begin
